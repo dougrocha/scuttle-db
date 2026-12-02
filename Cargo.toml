@@ -22,7 +22,7 @@ web-time = "1"
 miette = { version = "7.6.0", features = ["fancy"] }
 
 [workspace]
-members = ["scuttle-wasm"]
+members = ["scuttle-wasm", "scuttle-sync"]
 
 [[bin]]
 name = "test-repl"
