@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use miette::Result;
+use miette::{IntoDiagnostic, Result};
 
 use crate::{
     DatabaseError, Value,
@@ -8,6 +8,7 @@ use crate::{
         catalog::Catalog,
         result_table::ResultTable,
         table::{row::Row, table_def::TableDef},
+        transaction::Txn,
     },
     sql::{
         ast::{parser::SqlParser, statement::Statement},
@@ -17,6 +18,7 @@ use crate::{
         buffer_pool::{BufferPool, DEFAULT_CACHE_PAGES},
         external_sort::Spill,
     },
+    sync::SyncState,
 };
 
 /// Response from executing a SQL query.
@@ -78,40 +80,47 @@ pub struct Database {
     /// Roughly how many bytes of rows a sort may hold in memory. A bigger sort writes
     /// sorted runs to disk and merges them. An in-memory database always sorts in memory.
     sort_mem: usize,
+
+    /// The open transaction, explicit or for one statement.
+    pub(crate) txn: Option<Txn>,
+
+    /// Whether a commit waits for its changes to reach the disk.
+    pub(crate) synchronous: bool,
+
+    /// The replica's clock and op log.
+    #[expect(dead_code, reason = "the sync work reads it")]
+    pub(crate) sync: SyncState,
 }
 
 impl Database {
-    /// Creates a new database instance.
-    ///
-    /// Creates the data directory if it doesn't exist. Call [`Database::initialize`]
-    /// after creation to load the tables stored there.
-    pub fn new<P: AsRef<Path>>(data_directory: P) -> Self {
-        Self::with_cache_pages(data_directory, DEFAULT_CACHE_PAGES)
+    /// Opens the database stored in `data_directory`, creating the directory if needed,
+    /// and loads every table it holds.
+    pub fn open<P: AsRef<Path>>(data_directory: P) -> Result<Self> {
+        Self::open_with_cache_pages(data_directory, DEFAULT_CACHE_PAGES)
     }
 
-    /// Like [`Database::new`], but caches at most `pages` pages of 8 KB in memory. Pages
-    /// past that are written back if changed and dropped, then read again when needed.
-    pub fn with_cache_pages<P: AsRef<Path>>(data_directory: P, pages: usize) -> Self {
+    /// Like [`Database::open`], but caches at most `pages` pages of 8 KB in memory.
+    pub fn open_with_cache_pages<P: AsRef<Path>>(data_directory: P, pages: usize) -> Result<Self> {
         let data_dir = data_directory.as_ref().to_path_buf();
-        std::fs::create_dir_all(&data_dir).ok();
+        std::fs::create_dir_all(&data_dir).into_diagnostic()?;
 
-        Self {
+        let mut db = Self {
             catalog: Catalog::new(),
-            pool: BufferPool::with_capacity(&data_dir, pages),
+            pool: BufferPool::open(&data_dir, pages)?,
             data_directory: Some(data_dir),
             sort_mem: DEFAULT_SORT_MEM,
-        }
+            txn: None,
+            synchronous: true,
+            sync: SyncState::default(),
+        };
+        db.initialize()?;
+        Ok(db)
     }
 
     /// Creates a database that keeps all data in memory and never touches the disk.
     ///
-    /// Pages stay in the buffer pool and are never written out, so everything is
-    /// lost when the database is dropped. Used when running in the browser through
-    /// WebAssembly, where there is no file system.
-    ///
-    /// # Returns
-    ///
-    /// An empty database with no tables. [`Database::initialize`] is a no-op for it.
+    /// Everything is lost when the database is dropped. Used when running in the browser
+    /// through WebAssembly, where there is no file system.
     ///
     /// # Example
     ///
@@ -127,6 +136,9 @@ impl Database {
             pool: BufferPool::in_memory(),
             data_directory: None,
             sort_mem: DEFAULT_SORT_MEM,
+            txn: None,
+            synchronous: true,
+            sync: SyncState::default(),
         }
     }
 
@@ -145,15 +157,11 @@ impl Database {
         })
     }
 
-    /// Opens the database and loads every table the catalog holds, with its indexes.
+    /// Loads every table the catalog holds, with its indexes.
     ///
     /// If the last run stopped with pages half written, an index may not match its table,
     /// so this builds every index again from its table's rows.
-    pub fn initialize(&mut self) -> Result<()> {
-        if self.data_directory.is_none() {
-            return Ok(());
-        }
-
+    fn initialize(&mut self) -> Result<()> {
         let rebuild = self.pool.was_left_unflushed();
         for name in self.catalog.load(&mut self.pool)? {
             if rebuild {
@@ -166,6 +174,7 @@ impl Database {
         // The flush writes the catalog rows that loading deleted. It also deletes the
         // unflushed marker, even when no index needed rebuilding
         self.pool.flush()?;
+        self.load_sync()?;
         self.remove_orphan_files()
     }
 
@@ -225,7 +234,21 @@ impl Database {
             .parse()
             .map_err(|e| DatabaseError::InvalidQuery(format!("Parse error: {e}")))?;
 
-        let response = match statement {
+        match statement {
+            Statement::Begin => self.begin().map(|()| QueryResponse::default()),
+            Statement::Commit => self.commit().map(|()| QueryResponse::default()),
+            Statement::Rollback => self.rollback().map(|()| QueryResponse::default()),
+            statement => self.autocommit(|db| db.run_statement(statement, &mut on_rows)),
+        }
+    }
+
+    /// Runs a statement other than BEGIN, COMMIT and ROLLBACK.
+    fn run_statement(
+        &mut self,
+        statement: Statement,
+        on_rows: &mut impl FnMut(&[String], Vec<Row>) -> Result<()>,
+    ) -> Result<QueryResponse> {
+        match statement {
             Statement::Create(create_stmt) => self.handle_create(create_stmt),
             Statement::CreateIndex(create) => self
                 .create_index(
@@ -237,7 +260,7 @@ impl Database {
                 .map(|()| QueryResponse::default()),
             Statement::DropTable(name) => self.drop_table(&name).map(|()| QueryResponse::default()),
             Statement::DropIndex(name) => self.drop_index(&name).map(|()| QueryResponse::default()),
-            Statement::Select(select_stmt) => self.handle_select(select_stmt, &mut on_rows),
+            Statement::Select(select_stmt) => self.handle_select(select_stmt, on_rows),
             Statement::Insert(insert_stmt) => self.handle_insert(insert_stmt),
             Statement::Update(update_stmt) => self.handle_update(update_stmt),
             Statement::Delete(delete_stmt) => self.handle_delete(delete_stmt),
@@ -255,12 +278,10 @@ impl Database {
                         ..QueryResponse::default()
                     })
                 }),
-        };
-
-        // Write the pages this statement changed. This runs even when the statement failed,
-        // so the file always matches the pages in memory.
-        self.pool.flush()?;
-        response
+            Statement::Begin | Statement::Commit | Statement::Rollback => {
+                unreachable!("execute_query_streaming handles transaction control")
+            }
+        }
     }
 
     /// A planner that builds plans reading this database's tables.

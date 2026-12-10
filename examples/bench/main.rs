@@ -63,9 +63,7 @@ fn fail(message: String) -> ExitCode {
 }
 
 fn open(dir: &str) -> Result<Database, String> {
-    let mut db = Database::new(dir);
-    db.initialize().map_err(|err| format!("{err:?}"))?;
-    Ok(db)
+    Database::open(dir).map_err(|err| format!("{err:?}"))
 }
 
 fn execute(db: &mut Database, sql: &str) -> Result<Vec<Row>, String> {

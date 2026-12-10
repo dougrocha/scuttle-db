@@ -70,6 +70,7 @@ impl SystemCatalog {
                     column("not_null", DataType::Bool),
                     column("has_default", DataType::Bool),
                     nullable("default_value", DataType::Text),
+                    column("lww", DataType::Bool),
                 ]),
                 Vec::new(),
             ),
@@ -111,6 +112,7 @@ impl SystemCatalog {
                     Some(Value::Null) | None => Value::Null,
                     Some(value) => Value::Text(default_to_text(value)),
                 },
+                Value::Bool(column.lww),
             ];
             append(pool, COLUMNS, row)?;
         }
@@ -258,11 +260,9 @@ fn column_from_row(row: &Row) -> Result<ColumnDef> {
         constraints.push(ColumnConstraint::Default(value));
     }
 
-    Ok(ColumnDef::with_constraints(
-        text(row, 2)?,
-        data_type,
-        constraints,
-    ))
+    let mut column = ColumnDef::with_constraints(text(row, 2)?, data_type, constraints);
+    column.lww = row.values[8] == Value::Bool(true);
+    Ok(column)
 }
 
 /// A type's name as CREATE TABLE spells it, and a VARCHAR's length.
@@ -274,6 +274,8 @@ fn type_to_text(data_type: DataType) -> (&'static str, Option<usize>) {
         DataType::VarChar(len) => ("VARCHAR", Some(len)),
         DataType::Bool => ("BOOLEAN", None),
         DataType::Timestamp => ("TIMESTAMP", None),
+        DataType::TextSet => ("SET<TEXT>", None),
+        DataType::Bytes => ("BYTEA", None),
     }
 }
 
@@ -285,6 +287,8 @@ fn type_from_text(name: &str, max_len: Option<usize>) -> Option<DataType> {
         ("VARCHAR", Some(len)) => DataType::VarChar(len),
         ("BOOLEAN", None) => DataType::Bool,
         ("TIMESTAMP", None) => DataType::Timestamp,
+        ("SET<TEXT>", None) => DataType::TextSet,
+        ("BYTEA", None) => DataType::Bytes,
         _ => return None,
     })
 }
@@ -298,6 +302,7 @@ fn default_to_text(value: &Value) -> String {
         Value::Float64(f) => f.to_string(),
         Value::Text(text) => text.clone(),
         Value::Bool(b) => b.to_string(),
+        Value::TextSet(_) | Value::Bytes(_) => value.to_string(),
         Value::Null => unreachable!("a DEFAULT NULL is stored as NULL"),
     }
 }
@@ -309,6 +314,8 @@ fn default_from_text(text: &str, data_type: DataType) -> Option<Value> {
         DataType::Float64 => Value::Float64(text.parse().ok()?),
         DataType::Text | DataType::VarChar(_) => Value::Text(text.to_string()),
         DataType::Bool => Value::Bool(text.parse().ok()?),
+        DataType::TextSet => Value::Text(text.to_string()).coerce_to(&data_type).ok()?,
+        DataType::Bytes => return None,
     })
 }
 

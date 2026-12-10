@@ -14,6 +14,7 @@ use crate::{
     DatabaseError,
     db::table::{index::TableIndex, table_def::TableDef},
     storage::buffer_pool::BufferPool,
+    sync,
 };
 use system_catalog::SystemCatalog;
 
@@ -30,6 +31,7 @@ impl Catalog {
         Self {
             tables: SystemCatalog::tables()
                 .into_iter()
+                .chain(sync::system_tables())
                 .map(|table| (table.name.clone(), table))
                 .collect(),
             system: SystemCatalog,
@@ -87,6 +89,7 @@ impl Catalog {
     /// Whether `name` is one of the catalog's own tables, which only the database writes.
     pub(crate) fn is_system(name: &str) -> bool {
         SystemCatalog::is_catalog(name)
+            || sync::system_tables().iter().any(|table| table.name == name)
     }
 
     /// Reads every table the catalog tables hold, with its indexes, and returns their

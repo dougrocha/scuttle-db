@@ -10,6 +10,10 @@ pub struct ColumnDef {
     pub name: String,
     pub data_type: DataType,
     pub constraints: Vec<ColumnConstraint>,
+
+    /// Declared `LWW`: the column merges across replicas by last writer wins, and its
+    /// table is replicated.
+    pub lww: bool,
 }
 
 impl ColumnDef {
@@ -19,6 +23,7 @@ impl ColumnDef {
             name: name.to_owned(),
             data_type,
             constraints: vec![ColumnConstraint::NotNull],
+            lww: false,
         }
     }
 
@@ -27,6 +32,7 @@ impl ColumnDef {
             name: name.to_owned(),
             data_type,
             constraints: vec![],
+            lww: false,
         }
     }
 
@@ -39,6 +45,7 @@ impl ColumnDef {
             name: name.to_owned(),
             data_type,
             constraints,
+            lww: false,
         }
     }
 

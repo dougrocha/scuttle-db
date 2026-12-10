@@ -63,6 +63,9 @@ pub struct BufferPool {
 
     stats: CacheStats,
 
+    /// Pages made dirty or allocated so far, see [`BufferPool::changes`].
+    changes: u64,
+
     /// Whether the [`UNFLUSHED`] marker file exists: changed pages may be partly written.
     unflushed: bool,
 
@@ -110,6 +113,34 @@ impl BufferPool {
             left_unflushed,
             ..Self::default()
         }
+    }
+
+    /// Opens the pool over the files in `data_directory`, caching at most `pages` pages.
+    pub fn open(data_directory: impl Into<PathBuf>, pages: usize) -> Result<Self> {
+        Ok(Self::with_capacity(data_directory, pages))
+    }
+
+    /// Makes every change since the last commit durable, syncing it to disk if `sync`.
+    pub(crate) fn commit(&mut self, _sync: bool) -> Result<()> {
+        self.flush()
+    }
+
+    /// Undoes every change since the last commit.
+    pub(crate) fn rollback(&mut self) -> Result<()> {
+        Err(miette!("rollback is not supported yet"))
+    }
+
+    /// Writes every committed page to its file.
+    #[expect(dead_code, reason = "the transaction work calls it")]
+    pub(crate) fn checkpoint(&mut self) -> Result<()> {
+        self.flush()
+    }
+
+    /// How many times a page was changed or added. A statement that leaves it as it was
+    /// changed nothing.
+    #[expect(dead_code, reason = "the transaction work calls it")]
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// Whether the last run left changes it never finished writing. See [`UNFLUSHED`].
@@ -166,6 +197,7 @@ impl BufferPool {
     /// forgetting to say so.
     pub(crate) fn get_page_mut(&mut self, table_name: &str, page_id: PageId) -> Result<&mut Page> {
         let slot = self.load(table_name, page_id)?;
+        self.changes += 1;
         self.mark_dirty(slot)?;
         Ok(&mut self.frame_mut(slot).page)
     }
@@ -335,6 +367,7 @@ impl BufferPool {
     /// to the file by the next flush or when evicted.
     pub(crate) fn allocate_page(&mut self, name: &str, page_type: PageType) -> Result<PageId> {
         let page_id = self.page_count(name);
+        self.changes += 1;
         self.insert(name, page_id, Page::new(page_id, page_type), true)?;
         self.page_counts.insert(name.to_string(), page_id + 1);
         Ok(page_id)

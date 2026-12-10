@@ -87,6 +87,7 @@ impl fmt::Display for Expression {
                     write!(f, "{}", bool.to_string().to_uppercase())
                 }
                 Value::Timestamp(_) => write!(f, "TIMESTAMP '{value}'"),
+                Value::TextSet(_) | Value::Bytes(_) => write!(f, "'{value}'"),
                 Value::Null => write!(f, "NULL"),
             },
             Expression::Is {

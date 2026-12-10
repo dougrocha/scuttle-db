@@ -1,7 +1,10 @@
 use miette::{Result, miette};
 use serde::{Deserialize, Serialize};
 
-use super::{column_def::ColumnDef, row::Row};
+use super::{
+    column_def::{ColumnConstraint, ColumnDef},
+    row::Row,
+};
 use crate::{Value, core::types::DataType, db::null_bitmap::NullBitmap};
 
 /// A table schema defining the structure of rows.
@@ -23,6 +26,18 @@ impl Schema {
     /// Finds the index of a column by name.
     pub fn get_column_index(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|col| col.name == name)
+    }
+
+    /// Whether any column is `LWW`, which makes the table replicated.
+    pub fn is_replicated(&self) -> bool {
+        self.columns.iter().any(|column| column.lww)
+    }
+
+    /// The position of the PRIMARY KEY column, if there is one.
+    pub fn key_column(&self) -> Option<usize> {
+        self.columns
+            .iter()
+            .position(|column| column.constraints.contains(&ColumnConstraint::PrimaryKey))
     }
 
     /// Encodes a row to bytes for storage.
@@ -78,6 +93,10 @@ impl Schema {
                 }
                 (DataType::Timestamp, Value::Timestamp(seconds)) => {
                     bytes.extend_from_slice(&seconds.to_le_bytes());
+                }
+                (DataType::Bytes, Value::Bytes(data)) => {
+                    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                    bytes.extend_from_slice(data);
                 }
                 _ => panic!(
                     "Column type ({:?}) and value ({:?}) combination not implemented",
@@ -167,6 +186,22 @@ impl Schema {
                     num_bytes.copy_from_slice(&bytes[offset..offset + 8]);
                     values.push(Value::Timestamp(i64::from_le_bytes(num_bytes)));
                     offset += 8;
+                }
+                DataType::Bytes => {
+                    if offset + 4 > bytes.len() {
+                        return Err(miette!("Not enough bytes for bytes length"));
+                    }
+                    let length =
+                        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+                    offset += 4;
+                    if offset + length > bytes.len() {
+                        return Err(miette!("Not enough bytes for bytes content"));
+                    }
+                    values.push(Value::Bytes(bytes[offset..offset + length].to_vec()));
+                    offset += length;
+                }
+                DataType::TextSet => {
+                    return Err(miette!("SET<TEXT> is only stored in replicated tables"));
                 }
             }
         }

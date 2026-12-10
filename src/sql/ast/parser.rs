@@ -71,6 +71,19 @@ impl<'src> SqlParser<'src> {
                 Keyword::Insert => self.parse_insert_statement(),
                 Keyword::Update => self.parse_update_statement(),
                 Keyword::Delete => self.parse_delete_statement(),
+                Keyword::Begin => {
+                    self.next_token()?;
+                    self.consume_if(Token::Keyword(Keyword::Transaction));
+                    Ok(Statement::Begin)
+                }
+                Keyword::Commit => {
+                    self.next_token()?;
+                    Ok(Statement::Commit)
+                }
+                Keyword::Rollback => {
+                    self.next_token()?;
+                    Ok(Statement::Rollback)
+                }
                 _ => Err(miette!("Unsupported keyword: {:?}", keyword)),
             },
             _ => Err(miette!("Unexpected token: {:?}", token)),
@@ -629,6 +642,7 @@ impl<'src> SqlParser<'src> {
             name: name.to_string(),
             data_type,
             constraints,
+            lww: false,
         })
     }
 
@@ -1204,16 +1218,19 @@ mod tests {
                             name: "id".to_string(),
                             data_type: DataType::Int64,
                             constraints: vec![ColumnConstraint::PrimaryKey],
+                            lww: false,
                         },
                         ColumnDef {
                             name: "name".to_string(),
                             data_type: DataType::Text,
                             constraints: vec![ColumnConstraint::NotNull],
+                            lww: false,
                         },
                         ColumnDef {
                             name: "active".to_string(),
                             data_type: DataType::Bool,
                             constraints: vec![ColumnConstraint::Unique],
+                            lww: false,
                         },
                     ]
                 );

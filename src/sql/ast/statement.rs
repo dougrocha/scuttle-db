@@ -28,6 +28,11 @@ pub enum Statement {
         statement: Box<Statement>,
         analyze: bool,
     },
+
+    /// `BEGIN [TRANSACTION]`
+    Begin,
+    Commit,
+    Rollback,
 }
 
 #[derive(Debug, Clone)]

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::core::timestamp::{format_timestamp, parse_timestamp};
@@ -36,6 +38,12 @@ pub enum DataType {
     /// (negative before the epoch). Text literals such as `'2026-03-01 12:00:00'` are
     /// accepted for it.
     Timestamp,
+
+    /// `SET<TEXT>`: a set of text elements, only allowed as an `LWW` column.
+    TextSet,
+
+    /// Raw bytes. Only the database's own tables use it; SQL has no name for it.
+    Bytes,
 }
 
 impl std::fmt::Display for DataType {
@@ -46,6 +54,8 @@ impl std::fmt::Display for DataType {
             DataType::Bool => write!(f, "Boolean"),
             DataType::Float64 => write!(f, "Float"),
             DataType::Timestamp => write!(f, "Timestamp"),
+            DataType::TextSet => write!(f, "Set<Text>"),
+            DataType::Bytes => write!(f, "Bytes"),
         }
     }
 }
@@ -90,6 +100,12 @@ pub enum Value {
     /// A timestamp: whole seconds since 1970-01-01 00:00:00, with no time zone.
     Timestamp(i64),
 
+    /// The elements of a `SET<TEXT>`, in order.
+    TextSet(BTreeSet<String>),
+
+    /// Raw bytes, shown as `\x` and hex as Postgres shows a `bytea`.
+    Bytes(Vec<u8>),
+
     /// Represents a NULL value (absence of data).
     ///
     /// Only allowed in nullable columns.
@@ -104,6 +120,20 @@ impl std::fmt::Display for Value {
             Value::Bool(b) => write!(f, "{}", b),
             Value::Float64(fl) => write!(f, "{}", fl),
             Value::Timestamp(seconds) => write!(f, "{}", format_timestamp(*seconds)),
+            Value::TextSet(elements) => {
+                write!(f, "{{")?;
+                for (i, element) in elements.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ",")?;
+                    }
+                    write!(f, "{element}")?;
+                }
+                write!(f, "}}")
+            }
+            Value::Bytes(bytes) => {
+                write!(f, "\\x")?;
+                bytes.iter().try_for_each(|b| write!(f, "{b:02x}"))
+            }
             Value::Null => write!(f, "NULL"),
         }
     }
@@ -149,6 +179,8 @@ impl Value {
             | (Value::Bool(_), DataType::Bool)
             | (Value::Float64(_), DataType::Float64)
             | (Value::Timestamp(_), DataType::Timestamp)
+            | (Value::TextSet(_), DataType::TextSet)
+            | (Value::Bytes(_), DataType::Bytes)
             | (Value::Null, _)
             | (Value::Text(_), DataType::Text) => Ok(()),
 

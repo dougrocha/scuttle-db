@@ -172,7 +172,12 @@ impl Database {
             Statement::Explain { .. } => {
                 return Err(DatabaseError::InvalidQuery("cannot EXPLAIN an EXPLAIN".into()).into());
             }
-            Statement::CreateIndex(_) | Statement::DropTable(_) | Statement::DropIndex(_) => {
+            Statement::CreateIndex(_)
+            | Statement::DropTable(_)
+            | Statement::DropIndex(_)
+            | Statement::Begin
+            | Statement::Commit
+            | Statement::Rollback => {
                 return Err(DatabaseError::InvalidQuery(
                     "only CREATE TABLE, SELECT, INSERT, UPDATE and DELETE have a plan".into(),
                 )

@@ -108,13 +108,12 @@ fn main() -> Result<ExitCode> {
             cache_pages,
             sort_mem,
         } => {
-            let mut db = Database::with_cache_pages(dir, cache_pages);
+            let mut db = Database::open_with_cache_pages(dir, cache_pages)?;
             db.set_sort_mem(sort_mem);
             db
         }
         Storage::InMemory => Database::in_memory(),
     };
-    db.initialize().expect("Failed to init catalog");
 
     let stdin = stdin();
     let interactive = stdin.is_terminal();

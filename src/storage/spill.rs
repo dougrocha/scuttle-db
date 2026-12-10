@@ -26,6 +26,8 @@ const TAG_TEXT: u8 = 2;
 const TAG_BOOL: u8 = 3;
 const TAG_TIMESTAMP: u8 = 4;
 const TAG_NULL: u8 = 5;
+const TAG_TEXT_SET: u8 = 6;
+const TAG_BYTES: u8 = 7;
 
 /// A spill file being written. [`SpillWriter::finish`] closes it.
 pub(crate) struct SpillWriter {
@@ -150,8 +152,31 @@ fn encode_value(value: &Value, out: &mut Vec<u8>) {
             out.push(TAG_TIMESTAMP);
             out.extend_from_slice(&seconds.to_le_bytes());
         }
+        Value::TextSet(elements) => {
+            out.push(TAG_TEXT_SET);
+            out.extend_from_slice(&(elements.len() as u32).to_le_bytes());
+            for element in elements {
+                encode_bytes(element.as_bytes(), out);
+            }
+        }
+        Value::Bytes(bytes) => {
+            out.push(TAG_BYTES);
+            encode_bytes(bytes, out);
+        }
         Value::Null => out.push(TAG_NULL),
     }
+}
+
+fn encode_bytes(bytes: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn decode_bytes(file: &mut impl Read) -> Result<Vec<u8>> {
+    let len = u32::from_le_bytes(read_bytes(file)?) as usize;
+    let mut bytes = vec![0; len];
+    file.read_exact(&mut bytes).into_diagnostic()?;
+    Ok(bytes)
 }
 
 fn decode_value(file: &mut impl Read) -> Result<Value> {
@@ -159,17 +184,20 @@ fn decode_value(file: &mut impl Read) -> Result<Value> {
     Ok(match tag {
         TAG_INT => Value::Int64(i64::from_le_bytes(read_bytes(file)?)),
         TAG_FLOAT => Value::Float64(f64::from_le_bytes(read_bytes(file)?)),
-        TAG_TEXT => {
-            let len = u32::from_le_bytes(read_bytes(file)?) as usize;
-            let mut text = vec![0; len];
-            file.read_exact(&mut text).into_diagnostic()?;
-            Value::Text(String::from_utf8(text).into_diagnostic()?)
-        }
+        TAG_TEXT => Value::Text(String::from_utf8(decode_bytes(file)?).into_diagnostic()?),
         TAG_BOOL => {
             let [b] = read_bytes(file)?;
             Value::Bool(b != 0)
         }
         TAG_TIMESTAMP => Value::Timestamp(i64::from_le_bytes(read_bytes(file)?)),
+        TAG_TEXT_SET => {
+            let len = u32::from_le_bytes(read_bytes(file)?);
+            let elements = (0..len)
+                .map(|_| String::from_utf8(decode_bytes(file)?).into_diagnostic())
+                .collect::<Result<_>>()?;
+            Value::TextSet(elements)
+        }
+        TAG_BYTES => Value::Bytes(decode_bytes(file)?),
         TAG_NULL => Value::Null,
         _ => return Err(miette!("Corrupt spill file: unknown value tag {tag}")),
     })
@@ -216,6 +244,8 @@ mod tests {
                 Value::Bool(true),
                 Value::Timestamp(1_700_000_000),
                 Value::Null,
+                Value::TextSet(["a".to_string(), "b,c".to_string()].into()),
+                Value::Bytes(vec![0, 255]),
             ],
             vec![],
             vec![Value::Text(String::new()), Value::Bool(false)],

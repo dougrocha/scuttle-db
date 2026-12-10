@@ -70,10 +70,8 @@ fn test_an_index_is_kept_in_its_own_file_and_rebuilt_if_it_goes_missing() {
     lookups(&mut db);
 
     // Again with a sort budget small enough that the entries are sorted in runs on disk
-    std::fs::remove_file(&index).unwrap();
-    db.db = Database::new(&db.dir);
     db.db.set_sort_mem(1024);
-    db.db.initialize().unwrap();
+    db.execute("CREATE INDEX item_tag_sorted ON item (tag)");
     lookups(&mut db);
 }
 
@@ -414,8 +412,7 @@ fn test_a_table_cannot_take_the_catalogs_name() {
     // Before any table exists there is no catalog file, so nothing else stops this name
     let dir = std::env::temp_dir().join(format!("scuttle-reserved-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut db = Database::new(&dir);
-    db.initialize().unwrap();
+    let mut db = Database::open(&dir).unwrap();
 
     assert!(
         db.execute_query(r#"CREATE TABLE "__catalog__" (id INT)"#)
@@ -428,8 +425,8 @@ fn test_a_table_cannot_take_the_catalogs_name() {
     db.execute_query("CREATE TABLE kept (id INT)").unwrap();
     db.execute_query("INSERT INTO kept VALUES (1)").unwrap();
 
-    let mut db = Database::new(&dir);
-    db.initialize().unwrap();
+    drop(db);
+    let mut db = Database::open(&dir).unwrap();
     let rows = db.execute_query("SELECT id FROM kept").unwrap().rows;
     assert_eq!(rows.len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -578,8 +575,7 @@ fn test_a_rebuild_that_stops_partway_leaves_the_marker() {
     let second = db.dir.join("second.table");
     std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    let mut reopened = Database::new(&db.dir);
-    let failed = reopened.initialize().is_err();
+    let failed = Database::open(&db.dir).is_err();
     std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(failed);
     assert!(db.dir.join(UNFLUSHED).exists());

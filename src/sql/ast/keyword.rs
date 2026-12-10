@@ -75,6 +75,14 @@ pub enum Keyword {
 
     Explain,
     Analyze,
+
+    Begin,
+    Transaction,
+    Commit,
+    Rollback,
+
+    Lww,
+    Contains,
 }
 
 impl Keyword {

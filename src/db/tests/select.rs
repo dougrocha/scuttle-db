@@ -405,11 +405,7 @@ fn test_a_sort_past_its_memory_budget_returns_the_same_rows() {
 fn test_a_tiny_page_cache_gives_the_same_answers() {
     let dir = std::env::temp_dir().join(format!("scuttle-tiny-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let open = || {
-        let mut db = Database::with_cache_pages(&dir, 3);
-        db.initialize().unwrap();
-        db
-    };
+    let open = || Database::open_with_cache_pages(&dir, 3).unwrap();
     let query = |db: &mut Database, sql: &str| -> Vec<Vec<Value>> {
         let response = db.execute_query(sql).unwrap();
         response.rows.into_iter().map(|row| row.values).collect()

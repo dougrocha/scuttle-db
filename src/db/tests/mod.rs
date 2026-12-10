@@ -29,8 +29,7 @@ impl TestDb {
         let dir = std::env::temp_dir().join(format!("scuttle-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
-        let mut db = Database::new(&dir);
-        db.initialize().unwrap();
+        let mut db = Database::open(&dir).unwrap();
         db.execute_query("CREATE TABLE users (id INT, name TEXT, dept TEXT, age INT)")
             .unwrap();
         db.execute_query(
@@ -44,8 +43,9 @@ impl TestDb {
 
     /// Reopens the database from disk, dropping everything cached in memory.
     fn reopen(&mut self) {
-        self.db = Database::new(&self.dir);
-        self.db.initialize().unwrap();
+        // The old database closes first, so the new one can take its lock
+        self.db = Database::in_memory();
+        self.db = Database::open(&self.dir).unwrap();
     }
 
     fn query(&mut self, sql: &str) -> Vec<Vec<Value>> {

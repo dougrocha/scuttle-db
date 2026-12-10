@@ -19,8 +19,7 @@ fn main() -> Result<ExitCode> {
     .into_diagnostic()?;
     miette::set_panic_hook();
 
-    let mut db = Database::new("./db");
-    db.initialize().expect("Failed to init catalog");
+    let mut db = Database::open("./db")?;
 
     println!("Database created successfully!");
     println!("Tables: {:?}", db.table_names());

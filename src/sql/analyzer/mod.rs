@@ -156,6 +156,8 @@ impl AnalyzedExpression {
                 Value::Text(_) => DataType::Text,
                 Value::Bool(_) => DataType::Bool,
                 Value::Timestamp(_) => DataType::Timestamp,
+                Value::TextSet(_) => DataType::TextSet,
+                Value::Bytes(_) => DataType::Bytes,
                 Value::Null => unreachable!("Null has no definite type."),
             },
             AnalyzedExpression::Column(_, column_type) => *column_type,

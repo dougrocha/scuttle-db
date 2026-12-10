@@ -11,6 +11,7 @@ use crate::{
         table::{
             cursor::TableCursor,
             index::{IndexConstraint, TableIndex},
+            replicated_schema,
             schema::Schema,
             table_def::TableDef,
         },
@@ -58,6 +59,9 @@ impl Database {
                 "invalid name \"{name}\": table names starting with __ are reserved"
             )));
         }
+
+        replicated_schema::check_table(&schema)
+            .map_err(|error| DatabaseError::InvalidQuery(error.to_string()))?;
 
         let primary_keys = schema
             .columns
@@ -169,6 +173,7 @@ impl Database {
         let position = table.schema.get_column_index(column).ok_or_else(|| {
             DatabaseError::ColumnNotFound(format!("{column} in table {table_name}"))
         })?;
+        replicated_schema::check_index(table, position, unique)?;
         let index = TableIndex::new(name.to_string(), &table.schema, position, unique, None);
 
         // A drop that failed partway may have left a file under this name

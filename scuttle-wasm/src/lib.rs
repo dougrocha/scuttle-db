@@ -126,7 +126,8 @@ fn to_json(value: &Value) -> Json {
         Value::Float64(n) => json!(n),
         Value::Text(s) => json!(s),
         Value::Bool(b) => json!(b),
-        Value::Timestamp(_) => json!(value.to_string()),
+        Value::Timestamp(_) | Value::Bytes(_) => json!(value.to_string()),
+        Value::TextSet(elements) => json!(elements),
         Value::Null => Json::Null,
     }
 }
