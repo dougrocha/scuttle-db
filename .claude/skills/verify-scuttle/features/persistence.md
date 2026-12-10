@@ -1,14 +1,14 @@
 # Data survives a restart
 
-Tables and rows live in `db/<table>.table` files and a `db/__catalog__.table` system catalog under the working directory. A user who quits and relaunches the REPL from the same directory sees the same data, including tables that span many pages.
+Every commit is appended to a write-ahead log, `db/wal`. The table and index files (`db/<table>.table`, `db/<index>.index`) and the catalog tables (`db/__tables__.table`, `__columns__.table`, `__indexes__.table`) are written when a checkpoint copies the log into them, which happens when the REPL next opens the directory, after 1,000 frames, or on `Database::checkpoint()`. A user who quits and relaunches the REPL from the same directory sees the same data, including tables that span many pages.
 
 ## Sub-features
 
 - `persist-rows` rows written in one session are readable in the next.
-- `persist-catalog` table schemas reload from `__catalog__.table`. Column names and types survive, including a table with no rows.
+- `persist-catalog` table schemas reload from the catalog tables. Column names and types survive, including a table with no rows.
 - `persist-mutations` UPDATE and DELETE results survive.
 - `persist-multipage` a table larger than one 8 KB page is written and read back in full.
-- `persist-kill` every finished statement is on disk, even when the process is killed before `exit`.
+- `persist-kill` every finished statement survives, even when the process is killed before `exit`. [crash-recovery](./crash-recovery.md) covers it in full, with transactions.
 
 ## How to get to it (user POV)
 
@@ -41,7 +41,7 @@ Preconditions:
     SQL
     ```
 
-    Expect the first run's `db_files.txt` to list `__catalog__.table` and `users.table` (8.2k each) and no `empty_t.table`. The second transcript has no `No catalog exists` line, so the catalog was found. Its first SELECT returns only `1 | amy`. The second returns headers and `(0 rows)`, with no error.
+    Expect the first run's `db_files.txt` to list only `LOCK` and `wal` (about 57 KB): `exit` doesn't checkpoint, so the table files aren't there yet. The second run's `db_files.txt` lists `__tables__.table`, `__columns__.table`, `users.table` (8 KB each), `LOCK` and a 32 byte `wal`, because opening replayed the log and checkpointed. Its first SELECT returns only `1 | amy`. The second returns headers and `(0 rows)`, with no error.
 - **Fill several pages.** Run:
 
     ```sh
@@ -58,7 +58,7 @@ Preconditions:
     SQL
     ```
 
-    Expect `600 | 1 | 600` in both runs. `big-1/db_files.txt` lists `big.table` at 49k (six pages). Then `590 row(s) affected` and a count of `10`.
+    Expect `600 | 1 | 600` in both runs. `big-1/db_files.txt` lists `LOCK` and a `wal` of about 4.9 MB (the 600 autocommit INSERTs are 600 frames, under the 1,000 that force a checkpoint). `big-2/db_files.txt` lists `big.table` at 49152 bytes (six pages). Then `590 row(s) affected` and a count of `10`.
 - **Kill before exit.** Run:
 
     ```sh
@@ -78,7 +78,8 @@ Preconditions:
 ## Gotchas
 
 - The data dir is the process's working directory. A second run in another dir sees an empty database. That looks like data loss but is not.
-- CREATE TABLE writes only the catalog. `<table>.table` appears with the first INSERT, then grows in whole 8 KB pages.
-- Dirty pages are written after every statement, even a failed one. There is no fsync, so only an OS crash can lose a finished statement.
+- Right after a run, `db/` can hold only `LOCK` and `wal`. The table files appear at the next open or checkpoint, then grow in whole 8 KB pages. Don't read a missing `.table` file as lost data.
+- A statement is durable once it returns, because the commit fsyncs the log. Only `--no-sync` lets a power cut lose finished statements.
+- A failed statement is rolled back, so it leaves nothing, even a multi-row INSERT that failed on its last row.
 - Tables are append-only. DELETE never frees space, so the file does not shrink.
 - A row larger than one page fails with `A tuple of N bytes does not fit in a page.` and is not written.

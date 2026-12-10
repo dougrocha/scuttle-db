@@ -1,11 +1,11 @@
 ---
 name: verify-scuttle
-description: Drive the scuttle-db SQL REPL (the `scuttle-db` binary) the way a user does, through piped stdin, and capture transcripts and on-disk files as proof. Use it to prove that a parser, planner, executor, or storage change works end to end, not only in unit tests. It covers CREATE, INSERT, SELECT, JOIN, UPDATE, DELETE, errors, and persistence across restarts.
+description: Drive the scuttle-db SQL REPL (the `scuttle-db` binary) the way a user does, through piped stdin, and capture transcripts and on-disk files as proof. Use it to prove that a parser, planner, executor, or storage change works end to end, not only in unit tests. It covers CREATE, INSERT, SELECT, JOIN, UPDATE, DELETE, errors, transactions, LWW columns, and persistence and crash recovery across restarts.
 ---
 
 # Verify scuttle-db
 
-The user types SQL into a line-oriented REPL (`src/bin/scuttle.rs`, with the loop in `src/repl.rs`). It prints the prompt `DB: `, runs each line as one statement, and stores tables under `./db/` relative to its working directory (`--data <dir>` changes that, `--in-memory` writes nothing). Piped stdin works, so this skill needs no PTY or tmux.
+The user types SQL into a line-oriented REPL (`src/bin/scuttle.rs`, with the loop in `src/repl.rs`). It prints the prompt `DB: ` (`DB*: ` while a transaction is open), runs each line as one statement, and stores tables under `./db/` relative to its working directory (`--data <dir>` changes that, `--in-memory` writes nothing, `--no-sync` skips the fsync at each commit). Piped stdin works, so this skill needs no PTY or tmux.
 
 The helper is `.claude/skills/verify-scuttle/bin/scv`, relative to the repo root. Run `scv help` for every subcommand. The examples call it as `scv`. Bash tool calls do not keep `PATH`, so start every call with:
 
@@ -35,7 +35,7 @@ cargo build --bin scuttle-db
 - Run `scv start <feature-id>` before you drive. It makes the run directory and prints its path. Later commands use the last started run.
 - WARNING: When another agent may be verifying at the same time, prefix every `scv` call with `SCV_RUN=<path start printed>`. Otherwise both agents write into the newest run.
 
-A fresh data dir needs no setup. The first `CREATE TABLE` creates `db/__catalog__.table`. An empty dir prints `No catalog exists. Creates when adding a table` once at startup.
+A fresh data dir needs no setup. Opening it creates `db/LOCK` and `db/wal`, and the first checkpoint writes the catalog and table files. A second process on the same dir fails to open: `database is open in another process`.
 
 ## 2. Doctor
 
@@ -75,7 +75,7 @@ SQL
 How the REPL behaves:
 
 - It runs one statement per line. A trailing `;` is optional. A second statement on the same line is a parse error, and a statement cannot span lines. A blank line prints the prompt again. `scv drive` drops blank lines anyway, so the transcript stays positional.
-- The Nth `DB: ` prompt comes before the Nth statement's output.
+- The Nth prompt (`DB: `, or `DB*: ` inside a transaction) comes before the Nth statement's output.
 - Success prints `OK` (CREATE), `N row(s) affected` (INSERT, UPDATE, DELETE), or a table that ends `(N rows)`, or `(1 row)` for one row (SELECT). NULL prints as `NULL`.
 - An error prints to stderr as a miette report that starts `  x `, for example `  x Table not found: nope`. The session continues. `scv drive` merges stderr into the transcript.
 - With piped stdin, the exit code is 1 when any statement failed and 0 otherwise. On a terminal it is always 0.
