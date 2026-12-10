@@ -40,17 +40,9 @@ impl Schema {
             .position(|column| column.constraints.contains(&ColumnConstraint::PrimaryKey))
     }
 
-    /// Encodes a row to bytes for storage.
-    ///
-    /// Internal method used by the storage layer to serialize rows into pages.
-    /// Each value is encoded according to its type:
-    /// - Integer/Float: 8 bytes (little-endian i64)
-    /// - Text/VarChar: 4-byte length + UTF-8 bytes
-    /// - Boolean: 1 Bit
-    /// - Timestamp: 8 bytes (little-endian i64 seconds since the epoch)
+    /// Encodes a row to bytes for storage: the null bitmap, then each value that isn't
+    /// NULL (see [`encode_value`]).
     pub(crate) fn encode_row(&self, row: &Row) -> Vec<u8> {
-        let mut bytes = vec![];
-
         let mut bitmap = NullBitmap::new(self.columns.len());
         for (i, value) in row.values.iter().enumerate() {
             if matches!(value, Value::Null) {
@@ -58,156 +50,107 @@ impl Schema {
             }
         }
 
-        bytes.extend_from_slice(&bitmap.bytes);
-
+        let mut bytes = bitmap.bytes;
         for (value, column) in row.values.iter().zip(self.columns.iter()) {
-            if let Value::Null = value {
-                continue;
-            }
-
-            match (column.data_type, value) {
-                (DataType::Int64, Value::Int64(number)) => {
-                    bytes.extend_from_slice(&number.to_le_bytes());
-                }
-                (DataType::Float64, Value::Float64(number)) => {
-                    bytes.extend_from_slice(&number.to_le_bytes());
-                }
-                (DataType::Text, Value::Text(text)) => {
-                    let text_bytes = text.as_bytes();
-                    let length = text_bytes.len() as u32;
-                    bytes.extend_from_slice(&length.to_le_bytes());
-                    bytes.extend_from_slice(text_bytes);
-                }
-                (DataType::VarChar(max_length), Value::Text(text)) => {
-                    let text_bytes = text.as_bytes();
-                    let length = text_bytes.len() as u32;
-                    assert!(
-                        length as usize <= max_length,
-                        "Text exceeds VARCHAR({max_length}) limit"
-                    );
-                    bytes.extend_from_slice(&length.to_le_bytes());
-                    bytes.extend_from_slice(text_bytes);
-                }
-                (DataType::Bool, Value::Bool(b)) => {
-                    bytes.push(if *b { 1 } else { 0 });
-                }
-                (DataType::Timestamp, Value::Timestamp(seconds)) => {
-                    bytes.extend_from_slice(&seconds.to_le_bytes());
-                }
-                (DataType::Bytes, Value::Bytes(data)) => {
-                    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                    bytes.extend_from_slice(data);
-                }
-                _ => panic!(
-                    "Column type ({:?}) and value ({:?}) combination not implemented",
-                    column.data_type, value
-                ),
-            }
+            encode_value(column.data_type, value, &mut bytes);
         }
-
         bytes
     }
 
-    /// Decodes a row from bytes read from storage.
-    ///
-    /// Internal method used by the storage layer to deserialize rows from pages.
-    /// Decodes values according to the schema's column types.
+    /// Decodes a row that [`Schema::encode_row`] encoded.
     pub(crate) fn decode_row(&self, bytes: &[u8]) -> Result<Row> {
-        let mut values = Vec::new();
-        let mut offset = 0;
-
         let bitmap = NullBitmap::from_bytes(bytes, self.columns.len())?;
-        offset += bitmap.bytes.len();
+        let mut rest = &bytes[bitmap.bytes.len()..];
 
+        let mut values = Vec::with_capacity(self.columns.len());
         for (idx, column) in self.columns.iter().enumerate() {
-            if bitmap.is_null(idx) {
-                values.push(Value::Null);
-                continue;
-            }
-
-            match column.data_type {
-                DataType::Int64 => {
-                    if offset + 8 > bytes.len() {
-                        return Err(miette!("Not enough bytes for integer value"));
-                    }
-                    let mut num_bytes = [0u8; 8];
-                    num_bytes.copy_from_slice(&bytes[offset..offset + 8]);
-                    let value = i64::from_le_bytes(num_bytes);
-                    values.push(Value::Int64(value));
-                    offset += 8;
-                }
-                DataType::Float64 => {
-                    if offset + 8 > bytes.len() {
-                        return Err(miette!("Not enough bytes for float value"));
-                    }
-                    let mut num_bytes = [0u8; 8];
-                    num_bytes.copy_from_slice(&bytes[offset..offset + 8]);
-                    let value = f64::from_le_bytes(num_bytes);
-                    values.push(Value::Float64(value));
-                    offset += 8;
-                }
-                DataType::Bool => {
-                    if offset + 1 > bytes.len() {
-                        return Err(miette!("Not enough bytes for boolean value"));
-                    }
-                    let raw_byte = bytes[offset];
-                    let bool_val = raw_byte != 0;
-                    values.push(Value::Bool(bool_val));
-                    offset += 1;
-                }
-                DataType::Text | DataType::VarChar(_) => {
-                    if offset + 4 > bytes.len() {
-                        return Err(miette!("Not enough bytes for string length"));
-                    }
-                    let mut len_bytes = [0u8; 4];
-                    len_bytes.copy_from_slice(&bytes[offset..offset + 4]);
-                    let length = u32::from_le_bytes(len_bytes) as usize;
-                    offset += 4;
-
-                    if offset + length > bytes.len() {
-                        return Err(miette!("Not enough bytes for string content"));
-                    }
-                    let text_bytes = &bytes[offset..offset + length];
-                    match std::str::from_utf8(text_bytes) {
-                        Ok(text) => {
-                            values.push(Value::Text(text.to_owned()));
-                            offset += length;
-                        }
-                        Err(_) => {
-                            return Err(miette!("Invalid UTF-8 sequence"));
-                        }
-                    }
-                }
-                DataType::Timestamp => {
-                    if offset + 8 > bytes.len() {
-                        return Err(miette!("Not enough bytes for timestamp value"));
-                    }
-                    let mut num_bytes = [0u8; 8];
-                    num_bytes.copy_from_slice(&bytes[offset..offset + 8]);
-                    values.push(Value::Timestamp(i64::from_le_bytes(num_bytes)));
-                    offset += 8;
-                }
-                DataType::Bytes => {
-                    if offset + 4 > bytes.len() {
-                        return Err(miette!("Not enough bytes for bytes length"));
-                    }
-                    let length =
-                        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-                    offset += 4;
-                    if offset + length > bytes.len() {
-                        return Err(miette!("Not enough bytes for bytes content"));
-                    }
-                    values.push(Value::Bytes(bytes[offset..offset + length].to_vec()));
-                    offset += length;
-                }
-                DataType::TextSet => {
-                    return Err(miette!("SET<TEXT> is only stored in replicated tables"));
-                }
-            }
+            values.push(if bitmap.is_null(idx) {
+                Value::Null
+            } else {
+                decode_value(column.data_type, &mut rest)?
+            });
         }
-
         Ok(Row::new(values))
     }
+}
+
+/// Appends `value`, from a column of type `data_type`, as a tuple stores it. NULL adds
+/// nothing, because the null bitmap records it.
+///
+/// - Integer, float and timestamp: 8 bytes, little-endian.
+/// - Text, VARCHAR and bytes: a 4-byte length, then the bytes.
+/// - Boolean: 1 byte.
+pub(crate) fn encode_value(data_type: DataType, value: &Value, bytes: &mut Vec<u8>) {
+    match (data_type, value) {
+        (_, Value::Null) => {}
+        (DataType::Int64, Value::Int64(number))
+        | (DataType::Timestamp, Value::Timestamp(number)) => {
+            bytes.extend_from_slice(&number.to_le_bytes());
+        }
+        (DataType::Float64, Value::Float64(number)) => {
+            bytes.extend_from_slice(&number.to_le_bytes());
+        }
+        (DataType::Text, Value::Text(text)) => encode_bytes(text.as_bytes(), bytes),
+        (DataType::VarChar(max_length), Value::Text(text)) => {
+            assert!(
+                text.len() <= max_length,
+                "Text exceeds VARCHAR({max_length}) limit"
+            );
+            encode_bytes(text.as_bytes(), bytes);
+        }
+        (DataType::Bool, Value::Bool(b)) => bytes.push(u8::from(*b)),
+        (DataType::Bytes, Value::Bytes(data)) => encode_bytes(data, bytes),
+        _ => {
+            panic!("Column type ({data_type:?}) and value ({value:?}) combination not implemented")
+        }
+    }
+}
+
+/// Reads a value [`encode_value`] wrote from the start of `bytes`, leaving `bytes` at
+/// whatever follows it.
+pub(crate) fn decode_value(data_type: DataType, bytes: &mut &[u8]) -> Result<Value> {
+    Ok(match data_type {
+        DataType::Int64 => Value::Int64(i64::from_le_bytes(take(bytes, "integer value")?)),
+        DataType::Float64 => Value::Float64(f64::from_le_bytes(take(bytes, "float value")?)),
+        DataType::Timestamp => {
+            Value::Timestamp(i64::from_le_bytes(take(bytes, "timestamp value")?))
+        }
+        DataType::Bool => {
+            let [b] = take(bytes, "boolean value")?;
+            Value::Bool(b != 0)
+        }
+        DataType::Text | DataType::VarChar(_) => {
+            let text = decode_bytes(bytes, "string")?;
+            Value::Text(String::from_utf8(text).map_err(|_| miette!("Invalid UTF-8 sequence"))?)
+        }
+        DataType::Bytes => Value::Bytes(decode_bytes(bytes, "bytes")?),
+        DataType::TextSet => {
+            return Err(miette!("SET<TEXT> is only stored in replicated tables"));
+        }
+    })
+}
+
+pub(crate) fn encode_bytes(data: &[u8], bytes: &mut Vec<u8>) {
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(data);
+}
+
+pub(crate) fn decode_bytes(bytes: &mut &[u8], what: &str) -> Result<Vec<u8>> {
+    let length = u32::from_le_bytes(take(bytes, what)?) as usize;
+    let Some((data, rest)) = bytes.split_at_checked(length) else {
+        return Err(miette!("Not enough bytes for {what} content"));
+    };
+    *bytes = rest;
+    Ok(data.to_vec())
+}
+
+/// The next `N` bytes, or an error naming `what` was cut short.
+pub(crate) fn take<const N: usize>(bytes: &mut &[u8], what: &str) -> Result<[u8; N]> {
+    let Some((head, rest)) = bytes.split_first_chunk::<N>() else {
+        return Err(miette!("Not enough bytes for {what}"));
+    };
+    *bytes = rest;
+    Ok(*head)
 }
 
 #[cfg(test)]

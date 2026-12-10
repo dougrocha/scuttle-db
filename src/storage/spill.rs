@@ -132,7 +132,8 @@ pub(crate) fn decode_values(record: &mut &[u8]) -> Result<Vec<Value>> {
     (0..len).map(|_| decode_value(record)).collect()
 }
 
-fn encode_value(value: &Value, out: &mut Vec<u8>) {
+/// Appends `value` after a tag byte for its type.
+pub(crate) fn encode_value(value: &Value, out: &mut Vec<u8>) {
     match value {
         Value::Int64(n) => {
             out.push(TAG_INT);
@@ -179,7 +180,8 @@ fn decode_bytes(file: &mut impl Read) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn decode_value(file: &mut impl Read) -> Result<Value> {
+/// Reads a value [`encode_value`] wrote.
+pub(crate) fn decode_value(file: &mut impl Read) -> Result<Value> {
     let [tag] = read_bytes(file)?;
     Ok(match tag {
         TAG_INT => Value::Int64(i64::from_le_bytes(read_bytes(file)?)),
