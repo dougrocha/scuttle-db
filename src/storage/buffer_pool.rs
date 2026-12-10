@@ -193,14 +193,12 @@ impl BufferPool {
 
     /// Moves every committed page into its data file and empties the log. Only between
     /// transactions.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the transaction work calls it"))]
     pub(crate) fn checkpoint(&mut self) -> Result<()> {
         self.store.checkpoint()
     }
 
     /// How many times a page was changed or added. A statement that leaves it as it was
     /// changed nothing.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the transaction work calls it"))]
     pub(crate) fn changes(&self) -> u64 {
         self.changes
     }

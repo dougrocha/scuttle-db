@@ -2,7 +2,7 @@
 
 use miette::Result;
 
-use crate::db::database::Database;
+use crate::db::{database::Database, transaction::Txn};
 
 impl Database {
     /// Loads the clock and the op log from their tables.
@@ -17,7 +17,7 @@ impl Database {
     }
 
     /// Reloads what a rolled back transaction changed in memory.
-    pub(crate) fn sync_after_rollback(&mut self) -> Result<()> {
+    pub(crate) fn sync_after_rollback(&mut self, _txn: &Txn) -> Result<()> {
         Ok(())
     }
 }

@@ -13,11 +13,8 @@
 //! read the catalog tables' own schemas from the catalog before it has read the catalog,
 //! so the code below defines them. Postgres calls this the bootstrap problem.
 //!
-//! A table exists once its `__tables__` row is committed. Creating a table writes its
-//! columns and indexes, then adds its `__tables__` row. Dropping a table deletes its
-//! `__tables__` row, then deletes the rest. Opening loads the tables that have a
-//! `__tables__` row and deletes the catalog rows of any other table. A commit is atomic,
-//! so a crash leaves either the whole change or none of it.
+//! A table's rows in all three change in one transaction, so a crash leaves either all
+//! of them or none.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,10 +88,7 @@ impl SystemCatalog {
         [TABLES, COLUMNS, INDEXES].contains(&name)
     }
 
-    /// Adds `table`'s columns and indexes, then its `__tables__` row.
-    ///
-    /// If this fails, some of the rows may be written. [`SystemCatalog::remove_table`]
-    /// deletes them.
+    /// Adds `table`'s `__tables__` row, its columns and its indexes.
     pub(crate) fn add_table(&self, pool: &mut BufferPool, table: &TableDef) -> Result<()> {
         for (position, column) in table.schema.columns.iter().enumerate() {
             let (type_name, max_len) = type_to_text(column.data_type);
@@ -139,7 +133,7 @@ impl SystemCatalog {
         append(pool, INDEXES, row)
     }
 
-    /// Removes `name`'s `__tables__` row, then its columns and indexes.
+    /// Removes `name`'s `__tables__` row, its columns and its indexes.
     pub(crate) fn remove_table(&self, pool: &mut BufferPool, name: &str) -> Result<()> {
         let is_table = |row: &Row| text(row, 0).is_ok_and(|t| t == name);
         delete_where(pool, TABLES, is_table)?;
@@ -153,9 +147,6 @@ impl SystemCatalog {
     }
 
     /// Every table the catalog holds, with its indexes.
-    ///
-    /// Deletes the catalog rows of tables that have no `__tables__` row, which a crash
-    /// partway through creating or dropping a table can leave.
     pub(crate) fn load(&self, pool: &mut BufferPool) -> Result<Vec<TableDef>> {
         let mut names = BTreeSet::new();
         for row in rows(pool, TABLES)? {
@@ -222,12 +213,6 @@ impl SystemCatalog {
             );
             table.indexes.push(index);
         }
-
-        // Delete the catalog rows of tables that have no `__tables__` row
-        let loaded: BTreeSet<&str> = tables.iter().map(|t| t.name.as_str()).collect();
-        let stray = |row: &Row, column| text(row, column).is_ok_and(|t| !loaded.contains(t));
-        delete_where(pool, COLUMNS, |row| stray(row, 0))?;
-        delete_where(pool, INDEXES, |row| stray(row, 1))?;
 
         Ok(tables)
     }

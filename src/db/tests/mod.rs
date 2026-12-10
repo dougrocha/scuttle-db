@@ -6,6 +6,7 @@ mod joins;
 mod lww_schema;
 mod select;
 mod timestamps;
+mod transactions;
 mod writes;
 
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use crate::{
     DEFAULT_SORT_MEM, Database, Value,
     db::{
         database::QueryResponse,
-        table::{cursor::TableCursor, index::IndexConstraint, row::Row, table_def::TableDef},
+        table::{index::IndexConstraint, row::Row, table_def::TableDef},
     },
 };
 

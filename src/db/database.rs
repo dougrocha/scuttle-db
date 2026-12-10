@@ -157,15 +157,50 @@ impl Database {
         })
     }
 
-    /// Loads every table the catalog holds, with its indexes.
+    /// Loads every table the catalog holds, with its indexes, building any index whose
+    /// file is missing, and the replica's op log.
     fn initialize(&mut self) -> Result<()> {
-        for name in self.catalog.load(&mut self.pool)? {
-            self.open_indexes(&name)?;
-        }
-        // Commits the catalog rows that loading deleted and any index it built
-        self.pool.commit(self.synchronous)?;
-        self.load_sync()?;
+        self.autocommit(|db| {
+            for name in db.catalog.load(&mut db.pool)? {
+                db.open_indexes(&name)?;
+            }
+            db.load_sync()
+        })?;
         self.remove_orphan_files()
+    }
+
+    /// Whether a commit waits until its changes are on disk, so that a power cut can't
+    /// lose them. On by default. Turned off, a commit is still atomic and survives the
+    /// process crashing, but the last commits before a power cut may be lost.
+    pub fn set_synchronous(&mut self, synchronous: bool) {
+        self.synchronous = synchronous;
+    }
+
+    /// Copies every committed change from the write-ahead log into the table and index
+    /// files, leaving the log empty. Commits do this by themselves once the log grows
+    /// past 1,000 pages.
+    ///
+    /// # Errors
+    ///
+    /// Fails inside a transaction.
+    pub fn checkpoint(&mut self) -> Result<()> {
+        if self.txn.is_some() {
+            return Err(DatabaseError::InvalidQuery(
+                "a checkpoint can't run inside a transaction".into(),
+            )
+            .into());
+        }
+        self.pool.checkpoint()
+    }
+
+    /// Rolls back the open transaction, if any, then checkpoints and closes the
+    /// database. Dropping it without closing is safe too: the next open recovers from the
+    /// write-ahead log.
+    pub fn close(mut self) -> Result<()> {
+        if self.txn.is_some() {
+            self.rollback()?;
+        }
+        self.pool.checkpoint()
     }
 
     /// The table called `name`.

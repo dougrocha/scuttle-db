@@ -8,7 +8,6 @@ fn test_dropped_table_stays_dropped_after_reopen() {
     db.execute("INSERT INTO item VALUES (1)");
 
     db.db.drop_table("item").unwrap();
-    db.db.pool.commit(false).unwrap();
     assert!(!db.dir.join("item.table").exists());
     assert!(!db.dir.join("item_pkey.index").exists());
     db.reopen();
@@ -58,7 +57,7 @@ fn test_an_index_is_kept_in_its_own_file_and_rebuilt_if_it_goes_missing() {
     };
 
     // Files are written at a checkpoint
-    db.db.pool.checkpoint().unwrap();
+    db.db.checkpoint().unwrap();
     let index = db.dir.join("item_pkey.index");
     assert!(index.exists() && db.dir.join("item_tag_key.index").exists());
     lookups(&mut db);
@@ -69,7 +68,7 @@ fn test_an_index_is_kept_in_its_own_file_and_rebuilt_if_it_goes_missing() {
     // Without its file, the index is built again from the table when the database opens
     std::fs::remove_file(&index).unwrap();
     db.reopen();
-    db.db.pool.checkpoint().unwrap();
+    db.db.checkpoint().unwrap();
     assert!(index.exists());
     lookups(&mut db);
 
@@ -179,44 +178,6 @@ fn test_the_catalog_tables_can_be_read_but_not_written() {
 }
 
 #[test]
-fn test_a_table_without_its_tables_row_is_cleaned_up_on_open() {
-    let mut db = TestDb::new("catalog-half-made");
-    db.execute("CREATE TABLE item (id INT PRIMARY KEY)");
-    db.execute("INSERT INTO item VALUES (1)");
-
-    // As if the database stopped after writing the columns but not the `__tables__` row
-    let schema = db.db.get_table("__tables__").unwrap().schema.clone();
-    let mut cursor = TableCursor::open(&mut db.db.pool, "__tables__".to_string(), schema);
-    let mut found = Vec::new();
-    while cursor
-        .read_next_page(&mut db.db.pool, |page_id, item_id, row| {
-            if row.values[0] == text("item") {
-                found.push((page_id, item_id));
-            }
-            Ok(())
-        })
-        .unwrap()
-    {}
-    for (page_id, item_id) in found {
-        let page = db.db.pool.get_page_mut("__tables__", page_id);
-        page.unwrap().delete_item(item_id).unwrap();
-    }
-    db.db.pool.commit(false).unwrap();
-
-    db.reopen();
-    assert!(db.fails("SELECT * FROM item"));
-    assert!(
-        db.query("SELECT * FROM __columns__ WHERE table_name = 'item'")
-            .is_empty()
-    );
-    assert!(db.query("SELECT * FROM __indexes__").is_empty());
-    assert!(!db.dir.join("item.table").exists());
-    assert!(!db.dir.join("item_pkey.index").exists());
-    // `users` is untouched
-    assert_eq!(db.query("SELECT id FROM users").len(), 4);
-}
-
-#[test]
 fn test_a_create_table_that_fails_partway_leaves_nothing_for_a_retry() {
     let long = "x".repeat(9000);
     let create = format!("CREATE TABLE item (id INT UNIQUE, note TEXT DEFAULT '{long}')");
@@ -318,7 +279,7 @@ fn test_create_index_serves_queries_until_it_is_dropped() {
         plan(&mut db)
     );
     assert_eq!(ids(&mut db), scanned);
-    db.db.pool.checkpoint().unwrap();
+    db.db.checkpoint().unwrap();
     assert!(db.dir.join("item_grp.index").exists());
 
     // Writes keep it up to date, and it outlives a restart

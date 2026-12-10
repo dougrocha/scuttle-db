@@ -93,7 +93,7 @@ impl Catalog {
     }
 
     /// Reads every table the catalog tables hold, with its indexes, and returns their
-    /// names. Deletes the catalog rows of tables that were never finished.
+    /// names.
     pub(crate) fn load(&mut self, pool: &mut BufferPool) -> Result<Vec<String>> {
         let mut names = Vec::new();
         for table in self.system.load(pool)? {
@@ -103,27 +103,20 @@ impl Catalog {
         Ok(names)
     }
 
-    /// Deletes the catalog rows a drop of `name` that failed partway may have left, so a
-    /// new table by that name doesn't get its old columns.
-    pub(crate) fn forget(&self, pool: &mut BufferPool, name: &str) -> Result<()> {
-        self.system.remove_table(pool, name)
+    /// Forgets every table and reads them again, as a rollback left them.
+    pub(crate) fn reload(&mut self, pool: &mut BufferPool) -> Result<()> {
+        *self = Self::new();
+        self.load(pool).map(|_| ())
     }
 
-    /// Adds `table`. If writing its catalog rows fails, the rows already written are
-    /// deleted again, so a retry starts clean, and the table isn't added.
+    /// Adds `table`.
     pub(crate) fn add_table(&mut self, pool: &mut BufferPool, table: TableDef) -> Result<()> {
-        if let Err(failed) = self.system.add_table(pool, &table) {
-            self.system.remove_table(pool, &table.name)?;
-            return Err(failed);
-        }
+        self.system.add_table(pool, &table)?;
         self.tables.insert(table.name.clone(), table);
         Ok(())
     }
 
     /// Removes the table called `name` and returns it, so the caller can delete its files.
-    ///
-    /// It leaves memory first, so if writing the catalog fails, the table is gone until
-    /// the database is opened again.
     pub(crate) fn remove_table(&mut self, pool: &mut BufferPool, name: &str) -> Result<TableDef> {
         let table = self
             .tables
@@ -133,19 +126,15 @@ impl Catalog {
         Ok(table)
     }
 
-    /// Adds `index` to `table_name`. If writing its catalog row fails, the index isn't
-    /// added.
+    /// Adds `index` to `table_name`.
     pub(crate) fn add_index(
         &mut self,
         pool: &mut BufferPool,
         table_name: &str,
         index: TableIndex,
     ) -> Result<()> {
-        let table = self.table(table_name)?;
-        if let Err(failed) = self.system.add_index(pool, table, &index) {
-            self.system.remove_index(pool, &index.name)?;
-            return Err(failed);
-        }
+        self.system
+            .add_index(pool, self.table(table_name)?, &index)?;
         self.table_mut(table_name)?.indexes.push(index);
         Ok(())
     }

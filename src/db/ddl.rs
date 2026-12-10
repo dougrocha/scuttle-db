@@ -21,15 +21,23 @@ use crate::{
 };
 
 impl Database {
-    /// Creates a new table with the given schema.
-    ///
-    /// The table is created in-memory and ready for use immediately.
+    /// Creates a new table with the given schema, in the open transaction or a
+    /// transaction of its own.
     ///
     /// # Errors
     ///
     /// Returns [`DatabaseError::TableAlreadyExists`] if a table with the same name already exists.
     /// The existing table, its schema and its rows are left unchanged.
-    pub fn create_table(&mut self, name: &str, mut schema: Schema) -> Result<(), DatabaseError> {
+    pub fn create_table(&mut self, name: &str, schema: Schema) -> Result<(), DatabaseError> {
+        self.autocommit(|db| Ok(db.add_table(name, schema)?))
+            .map_err(|report| {
+                report
+                    .downcast::<DatabaseError>()
+                    .unwrap_or_else(|report| DatabaseError::InvalidQuery(report.to_string()))
+            })
+    }
+
+    fn add_table(&mut self, name: &str, mut schema: Schema) -> Result<(), DatabaseError> {
         if self.catalog.contains(name) {
             return Err(DatabaseError::TableAlreadyExists(name.to_string()));
         }
@@ -37,14 +45,9 @@ impl Database {
         // A table name becomes the file name `<table>.table`, and goes into index names,
         // which become `<index>.index`. Letters, digits and `_` keep those files inside
         // the data directory.
-        let names = std::iter::once(name).chain(schema.columns.iter().map(|c| c.name.as_str()));
-        for name in names {
-            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                return Err(DatabaseError::InvalidQuery(format!(
-                    "invalid name \"{name}\": table and column names may only use letters, \
-                     digits and _"
-                )));
-            }
+        check_name(name, "table and column names")?;
+        for column in &schema.columns {
+            check_name(&column.name, "table and column names")?;
         }
         let mut seen = BTreeSet::new();
         if let Some(column) = schema.columns.iter().find(|c| !seen.insert(&c.name)) {
@@ -94,51 +97,29 @@ impl Database {
             ));
         }
         let table = TableDef::new(name.to_string(), schema, indexes);
+        self.check_not_dropped(name)?;
+        for index in &table.indexes {
+            self.check_not_dropped(index.file_name())?;
+        }
 
         let error = |error: miette::Report| DatabaseError::InvalidQuery(error.to_string());
-        // A drop that failed partway may have left catalog rows and files under these
-        // names. Their old columns and rows must not show up in the new table.
-        self.catalog.forget(&mut self.pool, name).map_err(error)?;
-        let leftovers = std::iter::once(name).chain(table.indexes.iter().map(|i| i.file_name()));
-        for file in leftovers {
-            self.pool.drop_table(file).map_err(error)?;
-        }
         for index in &table.indexes {
             index.create(&mut self.pool).map_err(error)?;
         }
-        let index_files: Vec<String> = table
-            .indexes
-            .iter()
-            .map(|i| i.file_name().to_string())
-            .collect();
-        if let Err(failed) = self.catalog.add_table(&mut self.pool, table) {
-            // Delete the files it made, so a retry starts clean
-            for file in &index_files {
-                self.pool.drop_table(file).map_err(error)?;
-            }
-            return Err(error(failed));
-        }
-        Ok(())
+        self.catalog.add_table(&mut self.pool, table).map_err(error)
     }
 
-    /// Drops a table: its catalog row, its pages and its files.
-    ///
-    /// The table leaves memory and the catalog first, and the catalog is written before
-    /// any file is deleted. So if a later step fails, the table is still gone, and its
-    /// files are left behind until the next open deletes them (see
-    /// `remove_orphan_files`). If the database stops before the catalog is
-    /// written, the table is still there, files and all.
+    /// Drops a table: its catalog rows now, its files once the transaction commits.
     pub fn drop_table(&mut self, name: &str) -> Result<()> {
-        self.catalog.table(name)?;
-        Self::check_writable(name)?;
+        self.autocommit(|db| {
+            db.catalog.table(name)?;
+            Self::check_writable(name)?;
 
-        let table = self.catalog.remove_table(&mut self.pool, name)?;
-
-        self.pool.drop_table(name)?;
-        for index in &table.indexes {
-            self.pool.drop_table(index.file_name())?;
-        }
-        Ok(())
+            let table = db.catalog.remove_table(&mut db.pool, name)?;
+            let indexes = table.indexes.iter().map(|i| i.file_name().to_string());
+            db.drop_files_at_commit(std::iter::once(name.to_string()).chain(indexes));
+            Ok(())
+        })
     }
 
     /// Creates the index `name` on `table_name`'s `column`, filled from the table's rows.
@@ -146,8 +127,7 @@ impl Database {
     /// # Errors
     ///
     /// Fails if the name is taken or not a valid name, if the table or column doesn't
-    /// exist, or if the index is unique and two rows share a key. A failed index leaves no
-    /// file behind.
+    /// exist, or if the index is unique and two rows share a key.
     pub fn create_index(
         &mut self,
         name: &str,
@@ -155,12 +135,7 @@ impl Database {
         column: &str,
         unique: bool,
     ) -> Result<()> {
-        if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-            return Err(DatabaseError::InvalidQuery(format!(
-                "invalid index name \"{name}\": index names may only use letters, digits and _"
-            ))
-            .into());
-        }
+        check_name(name, "index names")?;
         if self.catalog.free_index_name(name, &[]) != name {
             return Err(DatabaseError::InvalidQuery(format!("index {name} already exists")).into());
         }
@@ -171,23 +146,16 @@ impl Database {
         })?;
         replicated_schema::check_index(table, position, unique)?;
         let index = TableIndex::new(name.to_string(), &table.schema, position, unique, None);
+        self.check_not_dropped(index.file_name())?;
 
-        // A drop that failed partway may have left a file under this name
-        self.pool.drop_table(index.file_name())?;
-        if let Err(error) = self.build_indexes(table_name, vec![index.clone()]) {
-            self.pool.drop_table(index.file_name())?;
-            return Err(error);
-        }
-
-        let file_name = index.file_name().to_string();
-        if let Err(error) = self.catalog.add_index(&mut self.pool, table_name, index) {
-            self.pool.drop_table(&file_name)?;
-            return Err(error);
-        }
-        Ok(())
+        self.autocommit(|db| {
+            db.build_indexes(table_name, vec![index.clone()])?;
+            db.catalog.add_index(&mut db.pool, table_name, index)
+        })
     }
 
-    /// Drops the index `name`: its catalog row, then its file.
+    /// Drops the index `name`: its catalog row now, its file once the transaction
+    /// commits.
     ///
     /// # Errors
     ///
@@ -200,15 +168,17 @@ impl Database {
         if let Some(constraint) = index.constraint {
             let table_name = &table.name;
             return Err(DatabaseError::InvalidQuery(format!(
-                "index {name} enforces the {} constraint of table {table_name}, so it goes \
-                 only when the table does",
+                "index {name} enforces the {} constraint of table {table_name}, so it goes                  only when the table does",
                 constraint.as_str()
             ))
             .into());
         }
 
-        let index = self.catalog.remove_index(&mut self.pool, name)?;
-        self.pool.drop_table(index.file_name())
+        self.autocommit(|db| {
+            let index = db.catalog.remove_index(&mut db.pool, name)?;
+            db.drop_files_at_commit([index.file_name().to_string()]);
+            Ok(())
+        })
     }
 
     /// Deletes the table and index files no table owns, which a failed drop can leave,
@@ -321,4 +291,24 @@ impl Database {
         }
         Ok(())
     }
+}
+
+/// The most bytes a table or index name may take, as in Postgres. The name is part of
+/// every log frame of its file.
+const MAX_NAME_LEN: usize = 63;
+
+/// Fails unless `name` is 1 to [`MAX_NAME_LEN`] bytes of letters, digits and `_`, which
+/// keeps the files named after it inside the data directory.
+fn check_name(name: &str, what: &str) -> Result<(), DatabaseError> {
+    if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return Err(DatabaseError::InvalidQuery(format!(
+            "invalid name \"{name}\": {what} may only use letters, digits and _"
+        )));
+    }
+    if name.len() > MAX_NAME_LEN {
+        return Err(DatabaseError::InvalidQuery(format!(
+            "invalid name \"{name}\": {what} may be at most {MAX_NAME_LEN} bytes long"
+        )));
+    }
+    Ok(())
 }
