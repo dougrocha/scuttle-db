@@ -29,7 +29,7 @@ impl Database {
     ///
     /// Returns [`DatabaseError::TableAlreadyExists`] if a table with the same name already exists.
     /// The existing table, its schema and its rows are left unchanged.
-    pub fn create_table(&mut self, name: &str, schema: Schema) -> Result<(), DatabaseError> {
+    pub fn create_table(&mut self, name: &str, mut schema: Schema) -> Result<(), DatabaseError> {
         if self.catalog.contains(name) {
             return Err(DatabaseError::TableAlreadyExists(name.to_string()));
         }
@@ -60,8 +60,7 @@ impl Database {
             )));
         }
 
-        replicated_schema::check_table(&schema)
-            .map_err(|error| DatabaseError::InvalidQuery(error.to_string()))?;
+        replicated_schema::check_table(&mut schema)?;
 
         let primary_keys = schema
             .columns

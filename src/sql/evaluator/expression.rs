@@ -7,8 +7,8 @@ use crate::{
         analyzer::{AnalyzedExpression, IsPredicateTarget},
         ast::operator::Operator,
         evaluator::{
-            Evaluator, values_add, values_divide, values_equal, values_greater_than,
-            values_less_than, values_multiply, values_subtract,
+            Evaluator, values_add, values_contains, values_divide, values_equal,
+            values_greater_than, values_less_than, values_multiply, values_subtract,
         },
     },
 };
@@ -45,6 +45,8 @@ impl Evaluator<Value> for ExpressionEvaluator {
                     Operator::Subtract => values_subtract(&left_val, &right_val),
                     Operator::Multiply => values_multiply(&left_val, &right_val),
                     Operator::Divide => values_divide(&left_val, &right_val),
+
+                    Operator::Contains => values_contains(&left_val, &right_val),
 
                     // Comparisons (These now return Value::Boolean)
                     Operator::Equal => Ok(values_equal(&left_val, &right_val)),
