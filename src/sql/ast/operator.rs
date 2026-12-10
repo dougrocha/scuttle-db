@@ -24,6 +24,9 @@ pub enum Operator {
     Multiply,
     Divide,
     Subtract,
+
+    /// `set CONTAINS element`
+    Contains,
 }
 
 impl fmt::Display for Operator {
@@ -47,6 +50,7 @@ impl Operator {
             Operator::Subtract => "-",
             Operator::Multiply => "*",
             Operator::Divide => "/",
+            Operator::Contains => "CONTAINS",
         }
     }
 
@@ -63,7 +67,8 @@ impl Operator {
             | Operator::LessThan
             | Operator::LessThanEqual
             | Operator::GreaterThan
-            | Operator::GreaterThanEqual => 5,
+            | Operator::GreaterThanEqual
+            | Operator::Contains => 5,
             Operator::Add | Operator::Subtract => 7,
             Operator::Multiply | Operator::Divide => 10,
         }

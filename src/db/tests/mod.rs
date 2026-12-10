@@ -3,6 +3,7 @@
 mod ddl;
 mod indexes;
 mod joins;
+mod lww_schema;
 mod select;
 mod timestamps;
 mod writes;

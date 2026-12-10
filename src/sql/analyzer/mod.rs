@@ -94,7 +94,7 @@ impl AggregateFunction {
             (Self::Count, _) => Ok(DataType::Int64),
             (Self::Sum, Some(t @ (DataType::Int64 | DataType::Float64))) => Ok(t),
             (Self::Avg, Some(DataType::Int64 | DataType::Float64)) => Ok(DataType::Float64),
-            (Self::Min | Self::Max, Some(t)) => Ok(t),
+            (Self::Min | Self::Max, Some(t)) if t != DataType::TextSet => Ok(t),
             (_, Some(t)) => Err(miette!("{self:?}() cannot be applied to {t:?}")),
             (_, None) => Err(miette!("{self:?}() requires an argument")),
         }
@@ -183,6 +183,10 @@ fn literal_as(value: AnalyzedExpression, target: DataType) -> Result<AnalyzedExp
             let seconds = parse_timestamp(&text).map_err(|e| miette!("{e}"))?;
             Ok(AnalyzedExpression::Literal(Value::Timestamp(seconds)))
         }
+        AnalyzedExpression::Literal(text @ Value::Text(_)) if target == DataType::TextSet => {
+            let set = text.coerce_to(&target).map_err(|e| miette!("{e}"))?;
+            Ok(AnalyzedExpression::Literal(set))
+        }
         other => Ok(other),
     }
 }
@@ -255,6 +259,9 @@ impl<'a> Analyzer<'a> {
             let mut keys = Vec::with_capacity(group_by_exprs.len());
             for expr in group_by_exprs {
                 let bound = self.bind_expression(&expr, &scope)?;
+                if bound.get_type() == DataType::TextSet {
+                    return Err(miette!("Cannot GROUP BY a set: {expr}"));
+                }
                 keys.push((scope.canonicalize(&expr)?, bound.get_type()));
                 bound_group_by.push(bound);
             }
@@ -277,8 +284,12 @@ impl<'a> Analyzer<'a> {
 
         let mut sort_keys = Vec::with_capacity(order_by_exprs.len());
         for (expr, descending) in &order_by_exprs {
+            let bound = self.bind(expr, &scope, grouped.as_mut())?;
+            if bound.get_type() == DataType::TextSet {
+                return Err(miette!("Cannot ORDER BY a set: {expr}"));
+            }
             sort_keys.push(SortKey {
-                expr: self.bind(expr, &scope, grouped.as_mut())?,
+                expr: bound,
                 descending: *descending,
             });
         }
@@ -653,6 +664,7 @@ impl<'a> Analyzer<'a> {
                     | Operator::GreaterThanEqual
                     | Operator::LessThan
                     | Operator::LessThanEqual => coerce_timestamp_literals(left, right)?,
+                    Operator::Contains => (literal_as(left, DataType::TextSet)?, right),
                     _ => (left, right),
                 };
 
@@ -803,6 +815,9 @@ impl<'a> Analyzer<'a> {
     }
 
     fn resolve_binary_op(&self, left: DataType, op: Operator, right: DataType) -> Result<DataType> {
+        if left == DataType::TextSet || right == DataType::TextSet || op == Operator::Contains {
+            return Self::resolve_set_op(left, op, right);
+        }
         match op {
             Operator::Equal
             | Operator::GreaterThan
@@ -821,6 +836,22 @@ impl<'a> Analyzer<'a> {
                 Ok(DataType::Bool)
             }
             _ => Err(miette!("Type mismatch between {left:?} {op} {right:?}")),
+        }
+    }
+
+    /// A set takes `+` and `-` with a text element, giving a set, and `CONTAINS` with a text
+    /// element, giving a BOOL. It has no other operators, and no ordering or equality.
+    fn resolve_set_op(left: DataType, op: Operator, right: DataType) -> Result<DataType> {
+        let element = matches!(right, DataType::Text | DataType::VarChar(_));
+        match op {
+            Operator::Add | Operator::Subtract if left == DataType::TextSet && element => {
+                Ok(DataType::TextSet)
+            }
+            Operator::Contains if left == DataType::TextSet && element => Ok(DataType::Bool),
+            _ => Err(miette!(
+                "Cannot use {op} between {left:?} and {right:?}: a set only takes + or - with a \
+                 text element, and CONTAINS"
+            )),
         }
     }
 

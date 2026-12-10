@@ -568,6 +568,7 @@ impl<'src> SqlParser<'src> {
 
     fn parse_column_definition(&mut self) -> Result<ColumnDef> {
         let name = self.expect_identifier()?;
+        let lww = self.consume_if(Token::Keyword(Keyword::Lww));
 
         let Token::Keyword(data_type) = self.next_token()? else {
             return Err(miette!("Expected a column type."));
@@ -589,6 +590,12 @@ impl<'src> SqlParser<'src> {
             Keyword::Text => DataType::Text,
             Keyword::Timestamp => DataType::Timestamp,
             Keyword::Boolean => DataType::Bool,
+            Keyword::Set => {
+                self.expect_token(Token::LessThan)?;
+                self.expect_keyword(Keyword::Text)?;
+                self.expect_token(Token::GreaterThan)?;
+                DataType::TextSet
+            }
             _ => return Err(miette!("Expected a column type.")),
         };
 
@@ -642,7 +649,7 @@ impl<'src> SqlParser<'src> {
             name: name.to_string(),
             data_type,
             constraints,
-            lww: false,
+            lww,
         })
     }
 
@@ -701,6 +708,7 @@ impl<'src> SqlParser<'src> {
 
             Token::Keyword(Keyword::And) => Operator::And,
             Token::Keyword(Keyword::Or) => Operator::Or,
+            Token::Keyword(Keyword::Contains) => Operator::Contains,
 
             _ => return None,
         };
@@ -1237,6 +1245,92 @@ mod tests {
             }
             _ => panic!("Expected CREATE statement"),
         }
+    }
+
+    #[test]
+    fn test_parse_create_table_lww_columns() {
+        match parse(
+            "CREATE TABLE t (id TEXT PRIMARY KEY, name LWW TEXT NOT NULL, tags LWW SET<TEXT>)",
+        ) {
+            Statement::Create(CreateStatement { columns, .. }) => {
+                assert_eq!(
+                    columns,
+                    vec![
+                        ColumnDef {
+                            name: "id".to_string(),
+                            data_type: DataType::Text,
+                            constraints: vec![ColumnConstraint::PrimaryKey],
+                            lww: false,
+                        },
+                        ColumnDef {
+                            name: "name".to_string(),
+                            data_type: DataType::Text,
+                            constraints: vec![ColumnConstraint::NotNull],
+                            lww: true,
+                        },
+                        ColumnDef {
+                            name: "tags".to_string(),
+                            data_type: DataType::TextSet,
+                            constraints: vec![],
+                            lww: true,
+                        },
+                    ]
+                );
+            }
+            _ => panic!("Expected CREATE statement"),
+        }
+    }
+
+    #[test]
+    fn test_parse_set_type_rejects_other_element_types() {
+        assert!(
+            SqlParser::new("CREATE TABLE t (tags SET<INT>)")
+                .parse()
+                .is_err()
+        );
+        assert!(
+            SqlParser::new("CREATE TABLE t (tags SET TEXT)")
+                .parse()
+                .is_err()
+        );
+        assert!(
+            SqlParser::new("CREATE TABLE t (tags SET<TEXT)")
+                .parse()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_parse_contains_binds_like_a_comparison() {
+        let expr = parse_where("SELECT * FROM t WHERE a = 1 AND tags CONTAINS 'x'");
+        let Expression::BinaryOp { left, op, right } = expr else {
+            panic!("Expected a binary operation");
+        };
+        assert_eq!(op, Operator::And);
+        assert!(matches!(
+            *left,
+            Expression::BinaryOp {
+                op: Operator::Equal,
+                ..
+            }
+        ));
+        assert_eq!(
+            *right,
+            Expression::BinaryOp {
+                left: Box::new(Expression::Identifier("tags".to_string())),
+                op: Operator::Contains,
+                right: Box::new(Expression::Literal(Value::Text("x".to_string()))),
+            }
+        );
+
+        let expr = parse_where("SELECT * FROM t WHERE tags + 'a' CONTAINS 'a'");
+        assert!(matches!(
+            expr,
+            Expression::BinaryOp {
+                op: Operator::Contains,
+                ..
+            }
+        ));
     }
 
     #[test]

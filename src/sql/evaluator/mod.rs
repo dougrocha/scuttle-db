@@ -22,6 +22,11 @@ pub fn values_add(left: &Value, right: &Value) -> Result<Value> {
         (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a + b)),
         (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(*a as f64 + *b)),
         (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(*a + *b as f64)),
+        (Value::TextSet(set), Value::Text(element)) => {
+            let mut set = set.clone();
+            set.insert(element.clone());
+            Ok(Value::TextSet(set))
+        }
         (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
         _ => Err(miette!("Cannot add {:?} and {:?}", left, right)),
     }
@@ -33,6 +38,11 @@ pub fn values_subtract(left: &Value, right: &Value) -> Result<Value> {
         (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a - b)),
         (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(*a as f64 - *b)),
         (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(*a - *b as f64)),
+        (Value::TextSet(set), Value::Text(element)) => {
+            let mut set = set.clone();
+            set.remove(element);
+            Ok(Value::TextSet(set))
+        }
         (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
         _ => Err(miette!("Cannot subtract {:?} and {:?}", left, right)),
     }
@@ -77,6 +87,19 @@ pub fn values_divide(left: &Value, right: &Value) -> Result<Value> {
         }
         (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
         _ => Err(miette!("Cannot divide {:?} and {:?}", left, right)),
+    }
+}
+
+/// `set CONTAINS element`.
+pub fn values_contains(left: &Value, right: &Value) -> Result<Value> {
+    match (left, right) {
+        (Value::TextSet(set), Value::Text(element)) => Ok(Value::Bool(set.contains(element))),
+        (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
+        _ => Err(miette!(
+            "Cannot test whether {:?} contains {:?}",
+            left,
+            right
+        )),
     }
 }
 
@@ -166,6 +189,35 @@ pub fn compare_floats(a: f64, b: f64) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn set(elements: &[&str]) -> Value {
+        Value::TextSet(elements.iter().map(|e| e.to_string()).collect())
+    }
+
+    #[test]
+    fn test_set_operators() {
+        let tags = set(&["a", "b"]);
+        let (a, c) = (Value::from("a"), Value::from("c"));
+        assert_eq!(values_add(&tags, &c).unwrap(), set(&["a", "b", "c"]));
+        assert_eq!(values_add(&tags, &a).unwrap(), tags);
+        assert_eq!(values_subtract(&tags, &a).unwrap(), set(&["b"]));
+        assert_eq!(values_subtract(&tags, &c).unwrap(), tags);
+        assert_eq!(values_contains(&tags, &a).unwrap(), Value::Bool(true));
+        assert_eq!(values_contains(&tags, &c).unwrap(), Value::Bool(false));
+        assert_eq!(values_contains(&set(&[]), &a).unwrap(), Value::Bool(false));
+    }
+
+    #[test]
+    fn test_set_operators_with_a_null_operand_give_null() {
+        let tags = set(&["a"]);
+        assert_eq!(values_add(&tags, &Value::Null).unwrap(), Value::Null);
+        assert_eq!(values_subtract(&tags, &Value::Null).unwrap(), Value::Null);
+        assert_eq!(values_contains(&tags, &Value::Null).unwrap(), Value::Null);
+        assert_eq!(
+            values_contains(&Value::Null, &Value::from("a")).unwrap(),
+            Value::Null
+        );
+    }
 
     #[test]
     fn test_text_and_bool_compare_in_order() {
