@@ -114,8 +114,8 @@ cmd_drive() {
   echo "$data" >"$ev/data_dir"
   eza -la --no-user --no-time "$data/db" >"$ev/db_files.txt" 2>&1 || echo "(no db dir)" >"$ev/db_files.txt"
   # miette wraps long reports onto `  | ` lines. Join each report onto one line so a message is one substring.
-  # A report's first line follows the prompt: `DB:   x <message>`.
-  awk '/^(DB: )? *x /{if(e)print e; sub(/^(DB: )?/,""); e=$0; next} e&&/^ *\| /{sub(/^ *\| */,""); e=e" "$0; next} {if(e)print e; e=""} END{if(e)print e}' \
+  # A report's first line follows the prompt: `DB:   x <message>`, or `DB*:` inside a transaction.
+  awk '/^(DB\*?: )? *x /{if(e)print e; sub(/^(DB\*?: )?/,""); e=$0; next} e&&/^ *\| /{sub(/^ *\| */,""); e=e" "$0; next} {if(e)print e; e=""} END{if(e)print e}' \
     "$ev/transcript.txt" >"$ev/errors.txt"
 
   cat "$ev/transcript.txt"

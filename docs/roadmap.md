@@ -13,6 +13,8 @@ again.
 Phase 0  Foundations ── Phase 1  Top-N ── Phase 2  Memory limits ── Phase 3  On-disk B+tree ──┬── Phase 4  Catalog + CREATE INDEX (done)
    (done)                  (done)                                                              ├── Phase 5  ORDER BY via index, IN / OR (done)
                                                                                                └── Phase 6  Joins + statistics
+
+Phase 7  WAL, transactions and LWW replication (done)
 ```
 
 **Why memory limits come before the B+tree:** the B+tree's pages go through the buffer
@@ -176,8 +178,8 @@ Where it differs from the steps below:
 
 After step 8:
 - **Inserts in key order.** When the rightmost page splits and the new key sorts after everything in it, the left page keeps about 90% instead of half, as Postgres does. Inserting 200K rising ids makes a 4.6 MB index, against 4.5 MB from a bulk build. With even splits it was about twice that.
-- **Step 9 used a marker file instead of a generation number.** The pool creates `<data>/unflushed` when the first page changes and deletes it after a complete flush. If the database opens and finds the file, the last run stopped partway, so every index is rebuilt from its table. It costs about 3.5 µs per writing statement, for the file's create and delete.
-- **No fsync yet.** Without a write-ahead log, fsync alone can't make a statement atomic: a crash can still land between two page writes. It would cost about 1 ms on every statement. It belongs with a WAL, where one fsync of the log can commit a batch of statements together (group commit). Until then, the marker covers a crash of the process, but not a power cut.
+- **Step 9 used a marker file instead of a generation number.** The pool creates `<data>/unflushed` when the first page changes and deletes it after a complete flush. If the database opens and finds the file, the last run stopped partway, so every index is rebuilt from its table. It costs about 3.5 µs per writing statement, for the file's create and delete. Phase 7's log replaced it, and the marker is gone.
+- **No fsync yet.** Without a write-ahead log, fsync alone can't make a statement atomic: a crash can still land between two page writes. It would cost about 1 ms on every statement. It belongs with a WAL, where one fsync of the log can commit a batch of statements together (group commit). Until then, the marker covers a crash of the process, but not a power cut. Phase 7 added the log and the fsync, and a transaction is the batch.
 
 g.**
    - Serialize the B-tree page types. Today `PageHeader::to_bytes` panics on them.
@@ -312,6 +314,65 @@ Today's join compares every left row with every right row: 1M × 10K = 10^10 com
 - [SQLite query planner](https://www.sqlite.org/queryplanner.html) and its [optimizer overview](https://www.sqlite.org/optoverview.html)
 - [Postgres "Using EXPLAIN"](https://www.postgresql.org/docs/current/using-explain.html)
 - CMU 15-445 joins and optimization lectures
+
+---
+
+## Phase 7: WAL, transactions and LWW replication (done)
+
+**Idea:** a database that crashes, groups statements, and merges with another copy of itself. Each needs the one before: transactions need a log to roll back to, and replication needs transactions to give each write one stamp and one op.
+
+| Step | Done when |
+|---|---|
+| 7.1 A write-ahead log of page images, a buffer pool that commits and rolls back, an in-memory store, and `LOCK` | A crash at any byte of the log leaves the last commit. A second process can't open the directory. |
+| 7.2 `BEGIN`, `COMMIT`, `ROLLBACK`, and every statement atomic | A multi-row INSERT that fails on its third row leaves nothing. DDL rolls back. |
+| 7.3 `LWW` columns and `SET<TEXT>`, with the rules for replicated tables | Parsing, schema rules and the set operators have tests. |
+| 7.4 Stamped rows, tombstones and merging | Merging two rows gives the same result in either order, and twice. |
+| 7.5 The replica, the op log and the sync API | Two databases pull from each other and end with the same rows. A restored replica is caught and recovers. |
+
+Design and on-disk format: [wal-transactions-lww.md](design/wal-transactions-lww.md).
+
+| Approach | Used by | Trade-off |
+|---|---|---|
+| **Redo-only log of page images, data files written at a checkpoint** | SQLite WAL mode | No undo log and no LSNs. A transaction can dirty more pages than the cache holds by spilling them to the log. |
+| Undo and redo with LSNs (ARIES) | Postgres, InnoDB | Lets dirty pages reach the data files before commit. Far more code, for a single writer. |
+| Logical log of row changes | MySQL binlog | Replaying B+tree splits the same way every time is hard. |
+| Shadow paging, copy-on-write | LMDB | Needs a page table. |
+
+**What we built:**
+- Commits append the dirty pages to `<data>/wal` as checksummed frames, the last one flagged COMMIT, then `sync_data`. The checksum chains from frame to frame. A checkpoint copies the committed pages into the data files and empties the log, after 1,000 frames, at open, and on `checkpoint()` and `close()`.
+- A failed log write poisons the pool until the database is reopened, because what reached the disk is unknown.
+- An error inside `BEGIN` keeps the transaction usable if the statement changed no page, and fails it otherwise, as Postgres does.
+- A table with an `LWW` column keeps a stamp (44 bytes) with every value, and a set is stored as one stamped register per element. A DELETE hides the row and keeps it. Every transaction that writes replicated rows takes one stamp and logs one op per row, in the same commit.
+- A replica pulls with `ops_since` and `receive_ops`, falls back to `snapshot_page` when the log was trimmed, and recovers from a restore with `rebirth` and `cut_fork`.
+- `scuttle-sync` itself only gained `OpLog::base`.
+
+**Cost.** `cargo run --release --example bench -- gen <dir>` on this Mac (1M rows in each of two tables, so 2M rows in all):
+
+| | Time |
+|---|---|
+| Load in one transaction, sync on | 3.2 s |
+| Load in one transaction, sync off (`--no-sync`) | 3.2 s |
+| 300 autocommit INSERTs, sync on (`bench commit`) | 5.1 ms each |
+| 300 autocommit INSERTs, sync off | 0.10 ms each |
+
+One fsync of the log per commit is about 5 ms on macOS, where Rust's `sync_data` already issues `F_FULLFSYNC`. A batch pays it once. A script that inserts a row at a time should wrap the load in `BEGIN … COMMIT`, or use `--no-sync`.
+
+**Accepted limits of v1:**
+- A replicated table has no UNIQUE besides its PRIMARY KEY, because a merge can't keep one. Kura's unique image names stay in the application.
+- DDL isn't replicated. Every replica runs the same migrations, and an op for an unknown table or column fails the pull.
+- Every autocommit statement fsyncs. Batch with `BEGIN`, or turn sync off.
+- Tombstones and dead tuples are never reclaimed. There is no VACUUM.
+- A stamp is 44 bytes, and a row must fit in one 8 KB page (no TOAST). A set with many removed elements can hit the limit.
+- The op log is held in memory between `trim_acked` calls, and an in-memory database holds its committed pages twice.
+- One process per data directory, one session per `Database`, no concurrent readers.
+- Old data directories aren't migrated. Delete them.
+
+**Not in scope:** MVCC, savepoints, concurrent readers, networking, DDL replication, plain (non-LWW) set columns, set indexes, other merge types, and moving Kura onto it.
+
+**Read:**
+- [SQLite WAL](https://www.sqlite.org/wal.html) and its [file format](https://www.sqlite.org/fileformat2.html#walformat)
+- Postgres on fsync failure: ["PostgreSQL's fsync() surprise"](https://lwn.net/Articles/752063/)
+- Petrov, *Database Internals*, chapters 5 and 11
 
 ---
 

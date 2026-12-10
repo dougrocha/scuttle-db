@@ -131,3 +131,52 @@ fn to_json(value: &Value) -> Json {
         Value::Null => Json::Null,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `sql` and returns its rows, each cell as JSON.
+    fn rows(db: &mut Db, sql: &str) -> Vec<Vec<Json>> {
+        let result: Json = serde_json::from_str(&db.run(sql).ok().unwrap()).unwrap();
+        serde_json::from_value(result["rows"].clone()).unwrap()
+    }
+
+    #[test]
+    fn test_transactions_roll_back_and_commit_in_memory() {
+        let mut db = Db::new();
+        db.run("CREATE TABLE t (id INT)").ok().unwrap();
+
+        db.run("BEGIN").ok().unwrap();
+        db.run("INSERT INTO t VALUES (1)").ok().unwrap();
+        assert_eq!(rows(&mut db, "SELECT id FROM t"), [[json!(1)]]);
+        db.run("ROLLBACK").ok().unwrap();
+        assert!(rows(&mut db, "SELECT id FROM t").is_empty());
+
+        db.run("BEGIN").ok().unwrap();
+        db.run("INSERT INTO t VALUES (2)").ok().unwrap();
+        db.run("COMMIT").ok().unwrap();
+        assert_eq!(rows(&mut db, "SELECT id FROM t"), [[json!(2)]]);
+    }
+
+    #[test]
+    fn test_lww_table_works_in_memory() {
+        let mut db = Db::new();
+        db.run("CREATE TABLE images (hash TEXT PRIMARY KEY, name LWW TEXT NOT NULL, tags LWW SET<TEXT>)")
+            .ok()
+            .unwrap();
+        db.run("INSERT INTO images VALUES ('a1', 'cat', '{funny}')")
+            .ok()
+            .unwrap();
+        db.run("UPDATE images SET tags = tags + 'cats' WHERE hash = 'a1'")
+            .ok()
+            .unwrap();
+        assert_eq!(
+            rows(&mut db, "SELECT name, tags FROM images"),
+            [[json!("cat"), json!(["cats", "funny"])]]
+        );
+
+        db.run("DELETE FROM images WHERE hash = 'a1'").ok().unwrap();
+        assert!(rows(&mut db, "SELECT name FROM images").is_empty());
+    }
+}
