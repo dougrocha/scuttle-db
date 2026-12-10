@@ -332,3 +332,4 @@ Another origin forked (`LogError::Forked`, two replicas share an ID) is cut the 
 - A row with a large set will meet the 8 KB limit before any other limit. An overflow page type would fix it.
 - Stamps are 44 bytes of which 32 are the same replica ID almost every time.
 - `trim_acked` needs the transport to know every peer's vector. A peer that never reports blocks trimming.
+- A trim that leaves a peer out can lose writes for good. If a restored replica wrote, and its forked ops are trimmed everywhere before the restore is caught, `cut_fork` has nothing to write again, and the replicas that took the fork keep values the others never get. The convergence test found this when it trimmed by only some peers.

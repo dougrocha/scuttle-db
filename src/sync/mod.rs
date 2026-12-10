@@ -317,6 +317,10 @@ impl Database {
 
     /// Drops from the log the ops every one of `peers` holds, keeping at least the newest
     /// `keep_ops` of each origin. A peer that needs a dropped op later gets a snapshot.
+    ///
+    /// `peers` must be every replica this one syncs with. Ops a restored copy of some
+    /// replica wrote can be written again by [`Database::cut_fork`] only while a replica
+    /// still holds them, so a trim that leaves a peer out can lose those values for good.
     pub fn trim_acked(
         &mut self,
         peers: &[VersionVector],
