@@ -180,7 +180,7 @@ impl Database {
 
     /// Adds a row to the table's last page and marks the page dirty, without writing it.
     ///
-    /// Statements call this for every row and leave the writing to the flush at the end of
+    /// Statements call this for every row and leave the writing to the commit at the end of
     /// [`Database::execute_query`], so each page is written once per statement, not once per row.
     ///
     /// The row is added to the table's indexes too. Uniqueness is not checked here: callers

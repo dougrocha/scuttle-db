@@ -158,22 +158,12 @@ impl Database {
     }
 
     /// Loads every table the catalog holds, with its indexes.
-    ///
-    /// If the last run stopped with pages half written, an index may not match its table,
-    /// so this builds every index again from its table's rows.
     fn initialize(&mut self) -> Result<()> {
-        let rebuild = self.pool.was_left_unflushed();
         for name in self.catalog.load(&mut self.pool)? {
-            if rebuild {
-                for index in &self.catalog.table(&name)?.indexes {
-                    self.pool.drop_table(index.file_name())?;
-                }
-            }
             self.open_indexes(&name)?;
         }
-        // The flush writes the catalog rows that loading deleted. It also deletes the
-        // unflushed marker, even when no index needed rebuilding
-        self.pool.flush()?;
+        // Commits the catalog rows that loading deleted and any index it built
+        self.pool.commit(self.synchronous)?;
         self.load_sync()?;
         self.remove_orphan_files()
     }

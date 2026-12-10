@@ -15,7 +15,6 @@ use crate::{
         database::QueryResponse,
         table::{cursor::TableCursor, index::IndexConstraint, row::Row, table_def::TableDef},
     },
-    storage::buffer_pool::UNFLUSHED,
 };
 
 /// A database in a fresh temp directory, removed again on drop.

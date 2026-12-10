@@ -964,14 +964,15 @@ mod tests {
         let entries: BTreeSet<Vec<u8>> = (0..5_000).map(|_| rng.entry()).collect();
 
         // 4 cached pages, so nearly every step evicts and later reads pages back
-        let mut pool = BufferPool::with_capacity(&dir, 4);
+        let mut pool = BufferPool::open(&dir, 4).unwrap();
         let tree = BTree::create(&mut pool, "t.index").unwrap();
         for entry in &entries {
             tree.insert(&mut pool, entry).unwrap();
         }
-        pool.flush().unwrap();
+        pool.commit(false).unwrap();
+        drop(pool);
 
-        let mut pool = BufferPool::with_capacity(&dir, 4);
+        let mut pool = BufferPool::open(&dir, 4).unwrap();
         let tree = BTree::open("t.index");
         check(&tree, &mut pool);
         assert_eq!(scan(&tree, &mut pool, &[]), Vec::from_iter(entries));

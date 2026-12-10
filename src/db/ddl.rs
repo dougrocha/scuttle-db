@@ -119,8 +119,6 @@ impl Database {
             }
             return Err(error(failed));
         }
-        self.pool.flush().map_err(error)?;
-
         Ok(())
     }
 
@@ -136,7 +134,6 @@ impl Database {
         Self::check_writable(name)?;
 
         let table = self.catalog.remove_table(&mut self.pool, name)?;
-        self.pool.flush()?;
 
         self.pool.drop_table(name)?;
         for index in &table.indexes {
@@ -188,7 +185,7 @@ impl Database {
             self.pool.drop_table(&file_name)?;
             return Err(error);
         }
-        self.pool.flush()
+        Ok(())
     }
 
     /// Drops the index `name`: its catalog row, then its file.
@@ -212,7 +209,6 @@ impl Database {
         }
 
         let index = self.catalog.remove_index(&mut self.pool, name)?;
-        self.pool.flush()?;
         self.pool.drop_table(index.file_name())
     }
 
@@ -292,8 +288,6 @@ impl Database {
         for (index, sort) in sorts {
             index.build(&mut self.pool, sort.finish()?)?;
         }
-        // This doesn't flush. `initialize` flushes once every table's indexes are open, so
-        // a crash partway through a rebuild still leaves the marker for the next run
         Ok(())
     }
 
