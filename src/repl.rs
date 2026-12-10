@@ -19,7 +19,8 @@ const TRANSACTION_PROMPT: &str = "DB*: ";
 ///
 /// Each line is trimmed and executed as one statement. Results go to `out`. Errors go to `err`,
 /// using the same rendering the binaries have always used. A failed statement does not stop the
-/// loop. The prompt is `DB*: ` instead of `DB: ` while a transaction is open. When the loop ends, `Exiting Scuttle` is written to `out`.
+/// loop. The prompt is `DB*: ` instead of `DB: ` while a transaction is open. When the loop
+/// ends, `Exiting Scuttle` is written to `out`.
 ///
 /// # Arguments
 ///

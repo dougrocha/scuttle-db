@@ -9,8 +9,9 @@
 //! `gen` creates `users` (no index) and `users_pk` (`id INT PRIMARY KEY`), with the same
 //! rows in each, loaded in one transaction. `--no-sync` skips the fsync at commit.
 //! `commit` runs autocommit INSERTs into a new directory and prints the mean time per
-//! statement, which includes the fsync unless `--no-sync` is given. `run` opens the database once, so the index rebuild on open isn't
-//! timed, then runs every query once per round, interleaved, and prints the median.
+//! statement, which includes the fsync unless `--no-sync` is given. `run` opens the
+//! database once, so the index rebuild on open isn't timed, then runs every query once
+//! per round, interleaved, and prints the median.
 //! The row hash shows whether two builds returned the same rows.
 
 use std::{
