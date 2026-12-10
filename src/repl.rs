@@ -12,11 +12,14 @@ use crate::{Database, db::result_table::ResultTable};
 /// Prompt printed before each line of input.
 const PROMPT: &str = "DB: ";
 
+/// Prompt printed while a transaction is open.
+const TRANSACTION_PROMPT: &str = "DB*: ";
+
 /// Runs the read-eval-print loop until the input ends or `exit` / `:q` is read.
 ///
 /// Each line is trimmed and executed as one statement. Results go to `out`. Errors go to `err`,
 /// using the same rendering the binaries have always used. A failed statement does not stop the
-/// loop. When the loop ends, `Exiting Scuttle` is written to `out`.
+/// loop. The prompt is `DB*: ` instead of `DB: ` while a transaction is open. When the loop ends, `Exiting Scuttle` is written to `out`.
 ///
 /// # Arguments
 ///
@@ -58,7 +61,12 @@ pub fn run_repl<R: BufRead, W: Write, E: Write>(
     let mut line = String::new();
     let mut failed = 0;
     loop {
-        write!(out, "{PROMPT}")?;
+        let prompt = if db.in_transaction() {
+            TRANSACTION_PROMPT
+        } else {
+            PROMPT
+        };
+        write!(out, "{prompt}")?;
         out.flush()?;
 
         line.clear();
@@ -159,6 +167,15 @@ mod tests {
         let s = run("CREATE TABLE t (id INT)");
         assert_eq!(s.out, "DB: OK\nDB: Exiting Scuttle\n");
         assert!(s.db.get_table("t").is_ok());
+    }
+
+    #[test]
+    fn test_run_repl_prompt_shows_an_open_transaction() {
+        let s = run("CREATE TABLE t (id INT);\nBEGIN;\nINSERT INTO t VALUES (1);\nROLLBACK;\n");
+        assert_eq!(
+            s.out,
+            "DB: OK\nDB: OK\nDB*: 1 row(s) affected\nDB*: OK\nDB: Exiting Scuttle\n"
+        );
     }
 
     #[test]

@@ -1,12 +1,15 @@
 //! Times queries against a database on disk.
 //!
 //! ```text
-//! cargo run --release --example bench -- gen  <dir> [rows]
+//! cargo run --release --example bench -- gen  <dir> [rows] [--no-sync]
 //! cargo run --release --example bench -- run  <dir> [queries.sql] [rounds]
+//! cargo run --release --example bench -- commit <dir> [statements] [--no-sync]
 //! ```
 //!
 //! `gen` creates `users` (no index) and `users_pk` (`id INT PRIMARY KEY`), with the same
-//! rows in each. `run` opens the database once, so the index rebuild on open isn't
+//! rows in each, loaded in one transaction. `--no-sync` skips the fsync at commit.
+//! `commit` runs autocommit INSERTs into a new directory and prints the mean time per
+//! statement, which includes the fsync unless `--no-sync` is given. `run` opens the database once, so the index rebuild on open isn't
 //! timed, then runs every query once per round, interleaved, and prints the median.
 //! The row hash shows whether two builds returned the same rows.
 
@@ -18,19 +21,30 @@ use std::{
 
 use scuttle_db::{Database, Row};
 
-const USAGE: &str = "usage: bench gen <dir> [rows]\n       bench run <dir> [queries.sql] [rounds]";
+const USAGE: &str = "usage: bench gen <dir> [rows] [--no-sync]\n       bench run <dir> [queries.sql] [rounds]\n       bench commit <dir> [statements] [--no-sync]";
 const DEFAULT_QUERIES: &str = include_str!("queries.sql");
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let before = args.len();
+    args.retain(|arg| arg != "--no-sync");
+    let sync = args.len() == before;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
     let result = match args.as_slice() {
         ["gen", dir, rest @ ..] => match rest {
-            [] => generate(dir, 1_000_000),
+            [] => generate(dir, 1_000_000, sync),
             [rows] => match rows.parse() {
-                Ok(rows) => generate(dir, rows),
+                Ok(rows) => generate(dir, rows, sync),
                 Err(_) => Err(format!("rows must be a number, got {rows}")),
+            },
+            _ => Err(USAGE.to_string()),
+        },
+        ["commit", dir, rest @ ..] => match rest {
+            [] => autocommit(dir, 300, sync),
+            [count] => match count.parse() {
+                Ok(count) if count > 0 => autocommit(dir, count, sync),
+                _ => Err(format!("statements must be a positive number, got {count}")),
             },
             _ => Err(USAGE.to_string()),
         },
@@ -72,13 +86,20 @@ fn execute(db: &mut Database, sql: &str) -> Result<Vec<Row>, String> {
         .map_err(|err| format!("{sql}\n{err:?}"))
 }
 
-fn generate(dir: &str, rows: usize) -> Result<(), String> {
+fn create(dir: &str, sync: bool) -> Result<Database, String> {
     if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some()) {
         return Err(format!("{dir} is not empty; pick a new directory"));
     }
 
     let mut db = open(dir)?;
+    db.set_synchronous(sync);
+    Ok(db)
+}
+
+fn generate(dir: &str, rows: usize, sync: bool) -> Result<(), String> {
+    let mut db = create(dir, sync)?;
     let start = Instant::now();
+    execute(&mut db, "BEGIN")?;
     for table in ["users", "users_pk"] {
         let id = if table == "users_pk" {
             "id INT PRIMARY KEY"
@@ -103,9 +124,35 @@ fn generate(dir: &str, rows: usize) -> Result<(), String> {
         }
     }
 
+    execute(&mut db, "COMMIT")?;
+
     println!(
-        "{rows} rows in users and users_pk, written to {dir} in {:.1?}",
-        start.elapsed()
+        "{rows} rows in users and users_pk, written to {dir} in {:.1?} (sync {})",
+        start.elapsed(),
+        if sync { "on" } else { "off" }
+    );
+    Ok(())
+}
+
+fn autocommit(dir: &str, statements: usize, sync: bool) -> Result<(), String> {
+    let mut db = create(dir, sync)?;
+    execute(
+        &mut db,
+        "CREATE TABLE probe (id INT PRIMARY KEY, name TEXT)",
+    )?;
+
+    let start = Instant::now();
+    for id in 1..=statements {
+        execute(
+            &mut db,
+            &format!("INSERT INTO probe VALUES ({id}, 'user_{id}')"),
+        )?;
+    }
+
+    println!(
+        "{statements} autocommit INSERTs in {dir}: {:.3} ms each (sync {})",
+        start.elapsed().as_secs_f64() * 1000.0 / statements as f64,
+        if sync { "on" } else { "off" }
     );
     Ok(())
 }

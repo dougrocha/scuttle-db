@@ -5,12 +5,13 @@ use miette::{IntoDiagnostic, Result};
 use scuttle_db::{DEFAULT_CACHE_PAGES, DEFAULT_SORT_MEM, Database, run_repl};
 
 const USAGE: &str = "\
-Usage: scuttle-db [--data <dir> [--cache-pages <n>] [--sort-mem <mb>] | --in-memory]
+Usage: scuttle-db [--data <dir> [--cache-pages <n>] [--sort-mem <mb>] [--no-sync] | --in-memory]
 
 Options:
   -d, --data <dir>         Store tables in <dir> (default: ./db)
       --cache-pages <n>    Keep at most <n> 8 KB pages in memory (default: 16384, 128 MB)
       --sort-mem <mb>      Let a sort hold <mb> MB of rows before writing them to disk (default: 64)
+      --no-sync            Don't wait for the disk at each commit; a power cut can lose the last commits
       --in-memory          Keep all data in memory; nothing is written to disk
   -h, --help               Print this help
 ";
@@ -21,6 +22,7 @@ enum Storage {
         dir: String,
         cache_pages: usize,
         sort_mem: usize,
+        synchronous: bool,
     },
     InMemory,
 }
@@ -31,6 +33,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Storage>,
     let mut in_memory = false;
     let mut cache_pages = None;
     let mut sort_mem = None;
+    let mut synchronous = true;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(None),
@@ -54,6 +57,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Storage>,
                     _ => return Err(format!("{arg} needs a positive number, got {mb}")),
                 }
             }
+            "--no-sync" => synchronous = false,
             "--in-memory" => in_memory = true,
             _ => return Err(format!("unknown argument: {arg}")),
         }
@@ -66,11 +70,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Storage>,
         (None, true) if sort_mem.is_some() => Err(
             "--sort-mem has no effect with --in-memory, which always sorts in memory".to_string(),
         ),
+        (None, true) if !synchronous => {
+            Err("--no-sync has no effect with --in-memory, which never writes to disk".to_string())
+        }
         (None, true) => Ok(Some(Storage::InMemory)),
         (data, false) => Ok(Some(Storage::Dir {
             dir: data.unwrap_or_else(|| "./db".to_string()),
             cache_pages: cache_pages.unwrap_or(DEFAULT_CACHE_PAGES),
             sort_mem: sort_mem.unwrap_or(DEFAULT_SORT_MEM),
+            synchronous,
         })),
     }
 }
@@ -107,9 +115,11 @@ fn main() -> Result<ExitCode> {
             dir,
             cache_pages,
             sort_mem,
+            synchronous,
         } => {
             let mut db = Database::open_with_cache_pages(dir, cache_pages)?;
             db.set_sort_mem(sort_mem);
+            db.set_synchronous(synchronous);
             db
         }
         Storage::InMemory => Database::in_memory(),
