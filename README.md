@@ -12,8 +12,9 @@ Areas I've explored:
 - **Query Planning** - Logical and physical query optimization
 - **Storage Management** - Page-based storage with buffer pools
 - **Data Encoding** - Type-safe serialization and row encoding
-- **B-tree Indexing** - Tree-based data structures for fast lookups (in progress)
-- **Transactions** - MVCC and concurrency control (planned)
+- **B-tree Indexing** - Tree-based data structures for fast lookups
+- **Transactions** - `BEGIN`, `COMMIT` and `ROLLBACK` over a write-ahead log, with crash recovery. MVCC is not planned
+- **Replication** - `LWW` columns that merge themselves between copies of a database
 
 The project follows PostgreSQL/SQLite/MySql conventions and architectural patterns where applicable (shamelessly copied from their repos).
 
@@ -52,21 +53,24 @@ SQL String → Lexer → Parser → Logical Plan → Physical Plan → Execution
 ```
 Database
   ├── Tables (Relations with schemas)
-  ├── Buffer Pool (In-memory page cache)
+  ├── Buffer Pool (Page cache; groups changes into transactions)
   │     └── Pages (8KB fixed-size blocks)
   │           └── Rows (Encoded as bytes)
-  └── B-Trees (Indexes - in progress)
+  ├── Write-Ahead Log (Page images; a commit appends to it, a checkpoint empties it)
+  └── B-Trees (Indexes)
 ```
 
 **Key Storage Concepts:**
 
 - **Pages**: Fixed 8KB blocks containing headers and multiple rows
-- **Buffer Pool**: Manages page cache and disk I/O (currently in-memory only)
+- **Buffer Pool**: Caches pages and evicts with a clock sweep. Changes stay in the cache until the transaction commits or rolls back
 - **Encoding**: Type-specific serialization
   - Integers: little-endian 4-byte encoding
   - Strings: length-prefixed variable-length encoding
   - Booleans: single byte (0 or 1)
 - **Page Layout**: PostgreSQL-inspired with headers, item pointers, and tuple data
+- **Durability**: A commit appends the changed pages to `<data>/wal` and fsyncs, so a crash loses nothing that committed. Table and index files are written when a checkpoint copies the log into them, and the next open recovers from whatever the log holds. `--no-sync` skips the fsync, which keeps a commit atomic but lets a power cut lose the last ones. Every statement is atomic, and `BEGIN … COMMIT` groups several
+- **Replication**: A table with `LWW` columns (`name LWW TEXT`, `tags LWW SET<TEXT>`) keeps a stamp with each value and logs an op for each row a transaction writes. Another copy of the database merges those ops and ends with the same rows. See [the design](docs/design/wal-transactions-lww.md)
 
 ## Development Roadmap
 
@@ -74,7 +78,7 @@ Database
 - [ ] AND/OR logical operators in WHERE
 - [ ] ORDER BY and LIMIT clauses
 - [ ] Aggregate functions (COUNT, SUM, AVG, etc.)
-- [ ] File persistence (save/load database)
+- [x] File persistence (save/load database)
 
 - [ ] B-tree indexes for fast lookups
 - [ ] JOIN operations (INNER and LEFT done; RIGHT not yet)
@@ -83,8 +87,9 @@ Database
 
 ### Long-term
 
+- [x] Write-Ahead Log (WAL) for durability, with transactions (one writer, so no MVCC)
+- [x] LWW columns that merge between replicas
 - [ ] Transactions with MVCC (Multi-Version Concurrency Control)
-- [ ] Write-Ahead Log (WAL) for durability
 - [ ] Concurrent query execution
 - [ ] Asynchronous I/O
 - [ ] Network protocol (PostgreSQL wire format)
