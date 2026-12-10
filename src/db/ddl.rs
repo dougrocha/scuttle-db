@@ -103,6 +103,9 @@ impl Database {
         }
 
         let error = |error: miette::Report| DatabaseError::InvalidQuery(error.to_string());
+        if table.schema.is_replicated() {
+            self.ensure_replica().map_err(error)?;
+        }
         for index in &table.indexes {
             index.create(&mut self.pool).map_err(error)?;
         }

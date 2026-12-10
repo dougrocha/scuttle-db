@@ -62,11 +62,14 @@ impl Database {
             new_rows.push(Row::new(values));
         }
 
-        self.check_unique(&table_name, &new_rows, &BTreeSet::new())?;
-
         let rows_affected = new_rows.len();
-        for row in new_rows {
-            self.append_row(&table_name, row)?;
+        if schema.is_replicated() {
+            self.insert_replicated(&table_name, new_rows)?;
+        } else {
+            self.check_unique(&table_name, &new_rows, &BTreeSet::new())?;
+            for row in new_rows {
+                self.append_row(&table_name, row)?;
+            }
         }
 
         Ok(QueryResponse {
@@ -91,6 +94,17 @@ impl Database {
             schema,
             rows,
         } = self.rows_to_change(&input)?;
+        if let Some(key) = schema.key_column()
+            && schema.is_replicated()
+            && assignments.iter().any(|(index, _)| *index == key)
+        {
+            return Err(DatabaseError::InvalidQuery(format!(
+                "the PRIMARY KEY {} of a replicated table identifies the row on every \
+                 replica, so it can't be updated",
+                schema.columns[key].name
+            ))
+            .into());
+        }
 
         // Compute and validate every new row before writing anything, so a bad value
         // doesn't leave the table half-updated. Reading every row up front also keeps
@@ -116,9 +130,16 @@ impl Database {
         self.check_unique(&table_name, &new_rows, &replacing)?;
 
         let rows_affected = updates.len();
-        for (ctid, old_row, new_row) in updates {
-            self.delete_row(&table_name, ctid, &old_row)?;
-            self.append_row(&table_name, new_row)?;
+        if schema.is_replicated() {
+            let updates = updates
+                .into_iter()
+                .map(|(ctid, _, new_row)| (ctid, new_row));
+            self.update_replicated(&table_name, updates.collect())?;
+        } else {
+            for (ctid, old_row, new_row) in updates {
+                self.delete_row(&table_name, ctid, &old_row)?;
+                self.append_row(&table_name, new_row)?;
+            }
         }
 
         Ok(QueryResponse {
@@ -137,12 +158,19 @@ impl Database {
             unreachable!("analyze_delete always returns LogicalPlan::Delete")
         };
         let RowsToChange {
-            table_name, rows, ..
+            table_name,
+            schema,
+            rows,
         } = self.rows_to_change(&input)?;
 
         let rows_affected = rows.len();
-        for (ctid, row) in rows {
-            self.delete_row(&table_name, ctid, &row)?;
+        if schema.is_replicated() {
+            let ctids = rows.into_iter().map(|(ctid, _)| ctid);
+            self.delete_replicated(&table_name, ctids.collect())?;
+        } else {
+            for (ctid, row) in rows {
+                self.delete_row(&table_name, ctid, &row)?;
+            }
         }
 
         Ok(QueryResponse {
@@ -178,23 +206,29 @@ impl Database {
             .map_err(DatabaseError::TypeMismatch)?)
     }
 
-    /// Adds a row to the table's last page and marks the page dirty, without writing it.
+    /// Adds a row to the table's last page, and to the table's indexes.
     ///
-    /// Statements call this for every row and leave the writing to the commit at the end of
-    /// [`Database::execute_query`], so each page is written once per statement, not once per row.
-    ///
-    /// The row is added to the table's indexes too. Uniqueness is not checked here: callers
-    /// check every row of the statement first, see [`Database::check_unique`].
+    /// Uniqueness is not checked here: callers check every row of the statement first, see
+    /// [`Database::check_unique`].
     pub(crate) fn append_row(&mut self, table_name: &str, row: Row) -> Result<Ctid> {
-        let table = self.catalog.table(table_name)?;
-        let encoded_data = table.schema.encode_row(&row);
+        let encoded = self.catalog.table(table_name)?.schema.encode_row(&row);
+        self.append_encoded(table_name, &encoded, &row)
+    }
 
-        let free_page = self.pool.get_free_page(table_name, encoded_data.len())?;
+    /// Adds the tuple `encoded` to the table's last page, and `row`, its values, to the
+    /// table's indexes.
+    pub(crate) fn append_encoded(
+        &mut self,
+        table_name: &str,
+        encoded: &[u8],
+        row: &Row,
+    ) -> Result<Ctid> {
+        let free_page = self.pool.get_free_page(table_name, encoded.len())?;
         let page_id = free_page.header.page_id;
-        let item_id = free_page.add_data(&encoded_data)?;
+        let item_id = free_page.add_data(encoded)?;
 
-        for index in &table.indexes {
-            index.insert(&mut self.pool, &row, (page_id, item_id))?;
+        for index in &self.catalog.table(table_name)?.indexes {
+            index.insert(&mut self.pool, row, (page_id, item_id))?;
         }
 
         Ok((page_id, item_id))

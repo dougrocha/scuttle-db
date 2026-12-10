@@ -88,7 +88,6 @@ pub struct Database {
     pub(crate) synchronous: bool,
 
     /// The replica's clock and op log.
-    #[expect(dead_code, reason = "the sync work reads it")]
     pub(crate) sync: SyncState,
 }
 

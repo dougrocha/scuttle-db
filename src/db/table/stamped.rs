@@ -15,8 +15,6 @@
 //! Every register is a [`Lww`], so merging a [`RowDelta`] from any replica, in any
 //! order and any number of times, leaves every replica with the same row.
 
-#![allow(dead_code, reason = "the replicated writes call these")]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use miette::{Result, miette};
@@ -297,6 +295,52 @@ impl StampedRow {
             };
         }
         Ok(changed)
+    }
+
+    /// Writes again, at `stamp`, every register `delta` names that still holds the write
+    /// stamped `cut`, keeping its value. Returns how many it wrote.
+    ///
+    /// For an op cut from the log: its values stay in the row, and writing them again
+    /// as a new local write sends them to peers as a new op.
+    pub(crate) fn reassert(
+        &mut self,
+        schema: &Schema,
+        delta: &RowDelta,
+        cut: Stamp,
+        stamp: Stamp,
+    ) -> usize {
+        let again = |lww: &mut Lww<bool>| {
+            let hit = lww.stamp() == cut;
+            if hit {
+                overwrite(lww, *lww.value(), stamp);
+            }
+            usize::from(hit)
+        };
+        let mut written = 0;
+        if delta.present.is_some() {
+            written += again(&mut self.present);
+        }
+        for (name, cell) in &delta.cells {
+            let Some(position) = schema.get_column_index(name) else {
+                continue;
+            };
+            match (&mut self.cells[position], cell) {
+                (Cell::Scalar(lww), CellDelta::Scalar(_)) if lww.stamp() == cut => {
+                    let value = lww.value().clone();
+                    overwrite(lww, value, stamp);
+                    written += 1;
+                }
+                (Cell::Set(elements), CellDelta::Set(cut_elements)) => {
+                    for (element, _) in cut_elements {
+                        if let Some(lww) = elements.get_mut(element) {
+                            written += again(lww);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        written
     }
 
     /// The tuple stored for this row. See the module docs for the layout.

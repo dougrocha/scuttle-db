@@ -307,6 +307,11 @@ impl<B: Body> OpLog<B> {
         self.runs.get(&origin).map_or(1, Run::floor)
     }
 
+    /// The newest op of `origin` below its floor: trimmed, or taken in by a snapshot.
+    pub fn base(&self, origin: ReplicaId) -> Option<Head> {
+        self.runs.get(&origin).and_then(|run| run.base)
+    }
+
     /// How many ops are held, across every origin.
     pub fn len(&self) -> usize {
         self.runs.values().map(|run| run.ops.len()).sum()

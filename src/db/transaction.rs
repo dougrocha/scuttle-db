@@ -19,7 +19,6 @@ use crate::{DatabaseError, Value, db::database::Database};
 
 /// The open transaction.
 #[derive(Debug, Default)]
-#[expect(dead_code, reason = "the sync work reads the replication fields")]
 pub(crate) struct Txn {
     /// Opened by `BEGIN`, rather than for one statement.
     pub explicit: bool,

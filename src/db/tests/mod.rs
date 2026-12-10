@@ -4,6 +4,7 @@ mod ddl;
 mod indexes;
 mod joins;
 mod lww_schema;
+mod replication;
 mod select;
 mod timestamps;
 mod transactions;

@@ -13,8 +13,6 @@
 //! Columns are named rather than numbered, so replicas only need the same columns, not
 //! the same column order.
 
-#![allow(dead_code, reason = "the op log writes and reads these")]
-
 use std::borrow::Cow;
 
 use miette::{Result, miette};
