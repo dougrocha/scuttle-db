@@ -8,6 +8,7 @@ fn test_dropped_table_stays_dropped_after_reopen() {
     db.execute("INSERT INTO item VALUES (1)");
 
     db.db.drop_table("item").unwrap();
+    db.db.pool.commit(false).unwrap();
     assert!(!db.dir.join("item.table").exists());
     assert!(!db.dir.join("item_pkey.index").exists());
     db.reopen();
@@ -56,6 +57,8 @@ fn test_an_index_is_kept_in_its_own_file_and_rebuilt_if_it_goes_missing() {
         assert!(db.fails("INSERT INTO item VALUES (1, 't1600')"));
     };
 
+    // Files are written at a checkpoint
+    db.db.pool.checkpoint().unwrap();
     let index = db.dir.join("item_pkey.index");
     assert!(index.exists() && db.dir.join("item_tag_key.index").exists());
     lookups(&mut db);
@@ -66,6 +69,7 @@ fn test_an_index_is_kept_in_its_own_file_and_rebuilt_if_it_goes_missing() {
     // Without its file, the index is built again from the table when the database opens
     std::fs::remove_file(&index).unwrap();
     db.reopen();
+    db.db.pool.checkpoint().unwrap();
     assert!(index.exists());
     lookups(&mut db);
 
@@ -197,7 +201,7 @@ fn test_a_table_without_its_tables_row_is_cleaned_up_on_open() {
         let page = db.db.pool.get_page_mut("__tables__", page_id);
         page.unwrap().delete_item(item_id).unwrap();
     }
-    db.db.pool.flush().unwrap();
+    db.db.pool.commit(false).unwrap();
 
     db.reopen();
     assert!(db.fails("SELECT * FROM item"));
@@ -314,6 +318,7 @@ fn test_create_index_serves_queries_until_it_is_dropped() {
         plan(&mut db)
     );
     assert_eq!(ids(&mut db), scanned);
+    db.db.pool.checkpoint().unwrap();
     assert!(db.dir.join("item_grp.index").exists());
 
     // Writes keep it up to date, and it outlives a restart
@@ -531,113 +536,6 @@ fn test_a_value_too_long_for_its_index_changes_nothing() {
     );
     assert_eq!(
         db.query("SELECT id FROM item WHERE tag = 'short'"),
-        [[Value::Int64(1)]]
-    );
-}
-
-#[test]
-fn test_indexes_are_rebuilt_after_a_run_that_stopped_partway() {
-    let mut db = TestDb::new("stale-index");
-    db.execute("CREATE TABLE item (id INT PRIMARY KEY)");
-    db.execute("INSERT INTO item VALUES (1), (2)");
-    let index = db.dir.join("item_pkey.index");
-    let old_index = std::fs::read(&index).unwrap();
-
-    // A crash after the table's pages were written but before the index's: the table
-    // has row 3, the index doesn't, and the marker was never deleted
-    db.execute("INSERT INTO item VALUES (3)");
-    std::fs::write(&index, old_index).unwrap();
-    std::fs::File::create(db.dir.join(UNFLUSHED)).unwrap();
-
-    db.reopen();
-    assert_eq!(
-        db.query("SELECT id FROM item WHERE id = 3"),
-        [[Value::Int64(3)]]
-    );
-    assert!(db.fails("INSERT INTO item VALUES (3)"));
-    assert!(!db.dir.join(UNFLUSHED).exists());
-}
-
-#[test]
-#[cfg(unix)]
-fn test_a_rebuild_that_stops_partway_leaves_the_marker() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut db = TestDb::new("rebuild-stops");
-    db.execute("CREATE TABLE first (id INT PRIMARY KEY)");
-    db.execute("CREATE TABLE second (id INT PRIMARY KEY)");
-    db.execute("INSERT INTO first VALUES (1)");
-    db.execute("INSERT INTO second VALUES (1)");
-
-    // A crash left the marker, and the second table can't be read, so the rebuild
-    // stops after the first table, as another crash there would
-    std::fs::File::create(db.dir.join(UNFLUSHED)).unwrap();
-    let second = db.dir.join("second.table");
-    std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o000)).unwrap();
-
-    let failed = Database::open(&db.dir).is_err();
-    std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(failed);
-    assert!(db.dir.join(UNFLUSHED).exists());
-}
-
-#[test]
-#[cfg(unix)]
-fn test_a_drop_that_fails_partway_still_drops_the_table() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut db = TestDb::new("drop-fails");
-    db.execute("CREATE TABLE item (id INT PRIMARY KEY)");
-    db.execute("INSERT INTO item VALUES (1)");
-
-    // A read-only directory: files in it can be written but not created or deleted. The
-    // drop writes the catalog, then fails deleting the unflushed marker, made here
-    // because it couldn't be created. Deleting the table's files would fail the same way.
-    let mode = |db: &TestDb, mode| {
-        std::fs::set_permissions(&db.dir, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    std::fs::File::create(db.dir.join(UNFLUSHED)).unwrap();
-    mode(&db, 0o555);
-    let dropped = db.db.drop_table("item");
-    mode(&db, 0o755);
-    assert!(dropped.is_err());
-
-    // The table is gone, though its files are still there
-    assert!(db.fails("SELECT * FROM item"));
-    assert!(db.db.drop_table("item").is_err());
-    assert!(db.fails("INSERT INTO item VALUES (2)"));
-    assert!(db.dir.join("item.table").exists());
-
-    // Opening the database deletes the files no table owns
-    db.reopen();
-    assert!(db.fails("SELECT * FROM item"));
-    assert!(!db.dir.join("item.table").exists());
-    assert!(!db.dir.join("item_pkey.index").exists());
-    db.execute("CREATE TABLE item (id INT PRIMARY KEY)");
-    assert_eq!(db.query("SELECT * FROM item"), Vec::<Vec<Value>>::new());
-}
-
-#[test]
-#[cfg(unix)]
-fn test_a_table_can_be_made_again_over_the_files_a_failed_drop_left() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let mut db = TestDb::new("drop-fails-create");
-    db.execute("CREATE TABLE item (id INT PRIMARY KEY)");
-    db.execute("INSERT INTO item VALUES (1)");
-    std::fs::File::create(db.dir.join(UNFLUSHED)).unwrap();
-    std::fs::set_permissions(&db.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-    let dropped = db.db.drop_table("item");
-    std::fs::set_permissions(&db.dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(dropped.is_err());
-
-    // Without reopening, the old rows and index entries must not come back
-    db.execute("CREATE TABLE item (id INT PRIMARY KEY)");
-    assert_eq!(db.query("SELECT * FROM item"), Vec::<Vec<Value>>::new());
-    db.execute("INSERT INTO item VALUES (1)");
-    db.reopen();
-    assert_eq!(
-        db.query("SELECT * FROM item WHERE id = 1"),
         [[Value::Int64(1)]]
     );
 }

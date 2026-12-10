@@ -13,13 +13,11 @@
 //! read the catalog tables' own schemas from the catalog before it has read the catalog,
 //! so the code below defines them. Postgres calls this the bootstrap problem.
 //!
-//! A table exists once its `__tables__` row is on disk. Creating a table writes its
-//! columns and indexes, flushes them, then adds its `__tables__` row. Dropping a table
-//! deletes its `__tables__` row, flushes, then deletes the rest. Opening loads the tables
-//! that have a `__tables__` row and deletes the catalog rows of any other table. So a
-//! crash at any point leaves either the whole table or catalog rows that the next open
-//! deletes. That holds while the operating system writes the flushed pages in order,
-//! which nothing makes it do until there is a write-ahead log with fsync.
+//! A table exists once its `__tables__` row is committed. Creating a table writes its
+//! columns and indexes, then adds its `__tables__` row. Dropping a table deletes its
+//! `__tables__` row, then deletes the rest. Opening loads the tables that have a
+//! `__tables__` row and deletes the catalog rows of any other table. A commit is atomic,
+//! so a crash leaves either the whole change or none of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,7 +91,7 @@ impl SystemCatalog {
         [TABLES, COLUMNS, INDEXES].contains(&name)
     }
 
-    /// Adds `table`'s columns and indexes, flushes them, then adds its `__tables__` row.
+    /// Adds `table`'s columns and indexes, then its `__tables__` row.
     ///
     /// If this fails, some of the rows may be written. [`SystemCatalog::remove_table`]
     /// deletes them.
@@ -119,7 +117,6 @@ impl SystemCatalog {
         for index in &table.indexes {
             self.add_index(pool, table, index)?;
         }
-        pool.flush()?;
         append(pool, TABLES, vec![Value::Text(table.name.clone())])
     }
 
@@ -142,11 +139,10 @@ impl SystemCatalog {
         append(pool, INDEXES, row)
     }
 
-    /// Removes `name`'s `__tables__` row, flushes, then removes its columns and indexes.
+    /// Removes `name`'s `__tables__` row, then its columns and indexes.
     pub(crate) fn remove_table(&self, pool: &mut BufferPool, name: &str) -> Result<()> {
         let is_table = |row: &Row| text(row, 0).is_ok_and(|t| t == name);
         delete_where(pool, TABLES, is_table)?;
-        pool.flush()?;
         delete_where(pool, COLUMNS, is_table)?;
         delete_where(pool, INDEXES, |row| text(row, 1).is_ok_and(|t| t == name))
     }

@@ -427,6 +427,8 @@ fn test_a_tiny_page_cache_gives_the_same_answers() {
 
     for reopened in [false, true] {
         if reopened {
+            // The old database closes first, so the new one can take its lock
+            drop(db);
             db = open();
         }
         assert_eq!(

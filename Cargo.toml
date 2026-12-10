@@ -11,6 +11,7 @@ keywords = ["database", "sql", "learning"]
 categories = ["database-implementations", "development-tools"]
 
 [dependencies]
+crc32fast = "1"
 miette = "7.6.0"
 scuttle-sync = { path = "scuttle-sync" }
 serde = { version = "1.0.228", features = ["derive"] }
