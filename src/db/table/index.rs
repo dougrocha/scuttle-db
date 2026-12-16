@@ -747,7 +747,7 @@ impl std::fmt::Display for IndexKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             IndexKey::Int(n) => write!(f, "{n}"),
-            IndexKey::Text(s) => write!(f, "'{s}'"),
+            IndexKey::Text(s) => write!(f, "'{}'", s.replace('\'', "''")),
             IndexKey::Timestamp(t) => write!(f, "TIMESTAMP '{}'", Value::Timestamp(*t)),
             IndexKey::Bool(b) => write!(f, "{b}"),
             IndexKey::Float(bits) => write!(f, "{}", Self::float_value(*bits)),

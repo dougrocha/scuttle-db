@@ -56,16 +56,21 @@ impl<'src> Lexer<'src> {
         }
     }
 
-    /// Advances the lexer past any whitespace characters.
-    fn skip_whitespace(&mut self) {
-        let non_whitespace_pos = self
-            .rest
-            .char_indices()
-            .find(|(_, ch)| !ch.is_whitespace())
-            .map_or(self.rest.len(), |(pos, _)| pos);
+    /// Advances the lexer past whitespace and `--` comments, which run to the end of
+    /// their line.
+    fn skip_whitespace_and_comments(&mut self) {
+        loop {
+            let rest = self.rest.trim_start();
+            self.position += self.rest.len() - rest.len();
+            self.rest = rest;
 
-        self.position += non_whitespace_pos;
-        self.rest = &self.rest[non_whitespace_pos..];
+            if !rest.starts_with("--") {
+                return;
+            }
+            let end = rest.find('\n').unwrap_or(rest.len());
+            self.position += end;
+            self.rest = &rest[end..];
+        }
     }
 
     /// Consumes a symbol, assumes we have peeked ahead.
@@ -103,24 +108,45 @@ impl<'src> Lexer<'src> {
         if word.is_empty() { None } else { Some(word) }
     }
 
-    /// Consumes a string literal from the input.
+    /// Consumes quoted text, starting at its opening quote.
     ///
-    /// Expects the opening quote to have already been consumed.
-    /// Reads until the closing quote character.
-    fn consume_string(&mut self, closing: char) -> Cow<'src, str> {
-        let mut end_index = 1;
-        while end_index < self.rest.len() {
-            if self.rest[end_index..].starts_with(closing) {
-                break;
+    /// A doubled quote inside stands for one quote, so `'it''s'` reads as `it's`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error, and skips the rest of the input, when the closing quote is
+    /// missing.
+    fn consume_string(&mut self, quote: char) -> Result<Cow<'src, str>> {
+        let start = self.position;
+        let body = &self.rest[quote.len_utf8()..];
+        let mut doubled = false;
+        let mut searched = 0;
+
+        while let Some(found) = body[searched..].find(quote) {
+            let end = searched + found;
+            let after = end + quote.len_utf8();
+            if body[after..].starts_with(quote) {
+                doubled = true;
+                searched = after + quote.len_utf8();
+                continue;
             }
-            end_index += 1;
+
+            self.position += quote.len_utf8() + after;
+            self.rest = &body[after..];
+            let text = &body[..end];
+            return Ok(if doubled {
+                let quote = quote.to_string();
+                Cow::from(text.replace(&quote.repeat(2), &quote))
+            } else {
+                Cow::from(text)
+            });
         }
 
-        let string_value = &self.rest[1..end_index];
-        self.position += end_index + 1;
-        self.rest = &self.rest[end_index + 1..];
-
-        Cow::from(string_value)
+        self.position += self.rest.len();
+        self.rest = "";
+        Err(miette!(
+            "Missing closing {quote} for the text that starts at position {start}"
+        ))
     }
 
     /// Consumes a numeric literal from the input.
@@ -160,7 +186,7 @@ impl<'a> Iterator for Lexer<'a> {
     type Item = Result<Token<'a>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.skip_whitespace();
+        self.skip_whitespace_and_comments();
 
         if self.rest.is_empty() {
             return None;
@@ -209,14 +235,8 @@ impl<'a> Iterator for Lexer<'a> {
                     ))
                 }
             }
-            '\'' => {
-                let string_value = self.consume_string('\'');
-                Ok(Token::String(string_value))
-            }
-            '\"' => {
-                let string_value = self.consume_string('\"');
-                Ok(Token::Identifier(string_value))
-            }
+            '\'' => self.consume_string(char).map(Token::String),
+            '"' => self.consume_string(char).map(Token::Identifier),
             _ if char.is_ascii_digit() => {
                 let num_token = self.consume_number();
                 match num_token {
@@ -356,6 +376,50 @@ mod tests {
         assert_token_eq(lexer.next(), Token::Float(5.0));
         assert_token_eq(lexer.next(), Token::Integer(5));
 
+        assert!(lexer.next().is_none());
+    }
+
+    #[test]
+    fn test_doubled_quotes_are_one_quote() {
+        let mut lexer = Lexer::new(r#"'it''s' '' '''' "a""b" 'x'"#);
+
+        assert_token_eq(lexer.next(), Token::String(Cow::from("it's")));
+        assert_token_eq(lexer.next(), Token::String(Cow::from("")));
+        assert_token_eq(lexer.next(), Token::String(Cow::from("'")));
+        assert_token_eq(lexer.next(), Token::Identifier(Cow::from("a\"b")));
+        assert_token_eq(lexer.next(), Token::String(Cow::from("x")));
+        assert!(lexer.next().is_none());
+    }
+
+    #[test]
+    fn test_unterminated_quotes_are_an_error() {
+        for input in ["'bad", "'", "'it''", "\"bad", "'café"] {
+            let mut lexer = Lexer::new(input);
+
+            let error = lexer.next().unwrap().unwrap_err().to_string();
+            assert!(error.contains("at position 0"), "{input}: {error}");
+            assert!(lexer.next().is_none(), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_non_ascii_strings() {
+        let mut lexer = Lexer::new("'café 🦀' 'b'");
+
+        assert_token_eq(lexer.next(), Token::String(Cow::from("café 🦀")));
+        assert_token_eq(lexer.next(), Token::String(Cow::from("b")));
+        assert!(lexer.next().is_none());
+    }
+
+    #[test]
+    fn test_comments_run_to_the_end_of_the_line() {
+        let mut lexer = Lexer::new("-- first; it's\n  -- second\nid--end\n, '--text' - 1 --");
+
+        assert_token_eq(lexer.next(), Token::Identifier(Cow::from("id")));
+        assert_token_eq(lexer.next(), Token::Comma);
+        assert_token_eq(lexer.next(), Token::String(Cow::from("--text")));
+        assert_token_eq(lexer.next(), Token::Minus);
+        assert_token_eq(lexer.next(), Token::Integer(1));
         assert!(lexer.next().is_none());
     }
 }

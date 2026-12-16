@@ -6,6 +6,7 @@ A user who types a bad statement gets a readable error, and the session continue
 
 - `unknown-table` a query on a table that does not exist.
 - `parse-error` malformed SQL, trailing junk, or two statements on one line.
+- `unterminated-quote` a string or quoted name with no closing quote.
 - `unsupported` syntax the engine does not handle yet: RIGHT, FULL, and CROSS joins, EXPLAIN, and DROP.
 - `recovery` the next statement after an error runs normally.
 - `quit` `exit`, `:q`, and EOF end the session.
@@ -38,6 +39,19 @@ Preconditions:
     - `  x Invalid query: Parse error: FULL JOIN is not supported`
     - `  x Invalid query: Parse error: Unexpected token: Identifier("EXPLAIN")`
     - Then the COUNT returns `0`, so the session recovered.
+- **Leave a quote open, then carry on.** Run:
+
+    ```sh
+    export PATH="$(git rev-parse --show-toplevel)/.claude/skills/verify-scuttle/bin:$PATH"
+    scv drive errors-quote <<'SQL'
+    CREATE TABLE notes (body TEXT);
+    INSERT INTO notes VALUES ('bad);
+    INSERT INTO notes VALUES ('it''s'); -- a comment
+    SELECT * FROM notes;
+    SQL
+    ```
+
+    Expect `  x Invalid query: Parse error: Missing closing ' for the text that starts at position 26` for the second line, then one row, `it's`.
 - **Trailing junk, two statements on a line, other unsupported syntax, then `:q`.** Run:
 
     ```sh

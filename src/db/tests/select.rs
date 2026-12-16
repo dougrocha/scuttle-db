@@ -529,3 +529,29 @@ fn test_response_columns_widen_to_fit_their_values() {
         .join("\n")
     );
 }
+
+#[test]
+fn test_quotes_comments_and_non_ascii_text_round_trip() {
+    let mut db = TestDb::new("text-literals");
+
+    db.query("CREATE TABLE notes (body TEXT PRIMARY KEY) -- one column");
+    db.query("INSERT INTO notes VALUES ('it''s'), ('café 🦀'), ('a -- b')");
+    db.reopen();
+
+    for (literal, body) in [
+        ("'it''s'", "it's"),
+        ("'café 🦀'", "café 🦀"),
+        ("'a -- b'", "a -- b"),
+    ] {
+        assert_eq!(
+            db.query(&format!("SELECT body FROM notes WHERE body = {literal}")),
+            vec![vec![text(body)]]
+        );
+    }
+
+    assert!(db.db.execute_query("SELECT 'bad FROM notes").is_err());
+    assert_eq!(
+        db.query("SELECT COUNT(*) FROM notes"),
+        vec![vec![Value::Int64(3)]]
+    );
+}
