@@ -13,7 +13,7 @@ Areas I've explored:
 - **Storage Management** - Page-based storage with buffer pools
 - **Data Encoding** - Type-safe serialization and row encoding
 - **B-tree Indexing** - Tree-based data structures for fast lookups
-- **Transactions** - `BEGIN`, `COMMIT` and `ROLLBACK` over a write-ahead log, with crash recovery. MVCC is not planned
+- **Transactions** - `BEGIN`, `COMMIT` and `ROLLBACK` over a write-ahead log, with crash recovery. Row-version MVCC is not planned; snapshot readers may come after joins
 - **Replication** - `LWW` columns that merge themselves between copies of a database
 
 The project follows PostgreSQL/SQLite/MySql conventions and architectural patterns where applicable (shamelessly copied from their repos).
@@ -89,7 +89,7 @@ Database
 
 - [x] Write-Ahead Log (WAL) for durability, with transactions (one writer, so no MVCC)
 - [x] LWW columns that merge between replicas
-- [ ] Transactions with MVCC (Multi-Version Concurrency Control)
+- [ ] Snapshot readers, which may come after joins (row-version MVCC is not planned)
 - [ ] Concurrent query execution
 - [ ] Asynchronous I/O
 - [ ] Network protocol (PostgreSQL wire format)
