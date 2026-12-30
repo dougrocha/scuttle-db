@@ -380,7 +380,7 @@ One fsync of the log per commit is about 5 ms on macOS, where Rust's `sync_data`
 
 None known.
 
-The last one, AND and OR returning false where SQL returns NULL, is fixed: both follow three-valued logic, so `NULL AND true` is NULL and `(a = 1 OR a = 2) IS NULL` finds the rows where `a` is NULL. A NULL left side no longer decides the answer, so the right side is evaluated and can fail, as in `a AND 1 / 0 = 1`.
+The last one, AND and OR returning false where SQL returns NULL, is fixed: both follow three-valued logic, so for a NULL `a`, `a AND true` is NULL and `(a = 1 OR a = 2) IS NULL` is true. A NULL left side no longer decides the answer, so the right side is evaluated and can fail, as in `a AND 1 / 0 = 1`. Integer arithmetic that overflows is now an error too, where it used to panic or wrap around.
 
 The last one before that, two old tables with dotted names sharing an index file, went away in Phase 4: old databases aren't loaded, and an index file is named after its index.
 

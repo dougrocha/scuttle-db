@@ -77,5 +77,5 @@ Preconditions:
 
 - Multi-table queries are in [joins.md](joins.md).
 - These are not supported and fail to parse: `DISTINCT`, `HAVING`, prefix `NOT`, `LIKE`, `IN`, `BETWEEN`, `<>` (use `!=`), and negative literals such as `-1` (write `0 - 1`).
-- AND and OR are three-valued: `NULL AND true` is NULL, and `NULL AND false` is false.
+- AND and OR are three-valued: when `a` is NULL, `a AND true` is NULL and `a AND false` is false. A bare NULL literal is refused there.
 - An unnamed expression column is headed `?column?`, as in PostgreSQL.

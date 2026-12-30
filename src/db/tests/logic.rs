@@ -213,7 +213,7 @@ fn test_logic_through_an_index() {
         ),
         (
             "n = 1 OR m = 2",
-            "BitmapOr",
+            "BitmapOr Scan",
             Box::new(|id| combine("OR", is(n(id), 1), is(m(id), 2))),
         ),
         (
@@ -249,7 +249,8 @@ fn test_logic_through_an_index() {
         }
         let sql = format!("SELECT id FROM item WHERE {condition} ORDER BY id");
         let plan = db.db.explain(&sql).unwrap();
-        assert!(plan.contains(scan), "{sql}\n{plan}");
+        let reads = |line: &str| line.trim_start().starts_with(&format!("{scan}: item"));
+        assert!(plan.lines().any(reads), "{sql}\n{plan}");
     }
 }
 
@@ -305,5 +306,27 @@ fn test_logic_stops_at_a_deciding_left_side() {
     assert_eq!(
         db.query("SELECT a OR 1 / 0 = 1 FROM pairs WHERE a = true LIMIT 1"),
         vec![vec![value(T)]]
+    );
+}
+
+#[test]
+fn test_an_overflow_after_a_null_is_an_error() {
+    let mut db = pairs("logic-overflow");
+    let min = "(0 - 9223372036854775807 - 1)";
+    for sum in [
+        "9223372036854775807 + 1".to_string(),
+        format!("{min} - 1"),
+        format!("{min} * 2"),
+        format!("{min} / (0 - 1)"),
+    ] {
+        for op in ["AND", "OR"] {
+            let sql = format!("SELECT a {op} {sum} = 0 FROM pairs WHERE a IS NULL");
+            let error = error_message(&mut db.db, &sql);
+            assert!(error.contains("out of range"), "{sql}: {error}");
+        }
+    }
+    assert_eq!(
+        db.query("SELECT count(*) FROM pairs")[0][0],
+        Value::Int64(9)
     );
 }

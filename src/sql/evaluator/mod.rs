@@ -16,9 +16,15 @@ pub trait Evaluator<T> {
     fn evaluate(&self, analyzed_expr: &AnalyzedExpression, row: &Row) -> Result<T>;
 }
 
+fn integer(result: Option<i64>) -> Result<Value> {
+    result
+        .map(Value::Int64)
+        .ok_or_else(|| miette!("Integer out of range"))
+}
+
 pub fn values_add(left: &Value, right: &Value) -> Result<Value> {
     match (left, right) {
-        (Value::Int64(a), Value::Int64(b)) => Ok(Value::Int64(a + b)),
+        (Value::Int64(a), Value::Int64(b)) => integer(a.checked_add(*b)),
         (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a + b)),
         (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(*a as f64 + *b)),
         (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(*a + *b as f64)),
@@ -34,7 +40,7 @@ pub fn values_add(left: &Value, right: &Value) -> Result<Value> {
 
 pub fn values_subtract(left: &Value, right: &Value) -> Result<Value> {
     match (left, right) {
-        (Value::Int64(a), Value::Int64(b)) => Ok(Value::Int64(a - b)),
+        (Value::Int64(a), Value::Int64(b)) => integer(a.checked_sub(*b)),
         (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a - b)),
         (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(*a as f64 - *b)),
         (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(*a - *b as f64)),
@@ -50,7 +56,7 @@ pub fn values_subtract(left: &Value, right: &Value) -> Result<Value> {
 
 pub fn values_multiply(left: &Value, right: &Value) -> Result<Value> {
     match (left, right) {
-        (Value::Int64(a), Value::Int64(b)) => Ok(Value::Int64(a * b)),
+        (Value::Int64(a), Value::Int64(b)) => integer(a.checked_mul(*b)),
         (Value::Float64(a), Value::Float64(b)) => Ok(Value::Float64(a * b)),
         (Value::Int64(a), Value::Float64(b)) => Ok(Value::Float64(*a as f64 * *b)),
         (Value::Float64(a), Value::Int64(b)) => Ok(Value::Float64(*a * *b as f64)),
@@ -65,7 +71,7 @@ pub fn values_divide(left: &Value, right: &Value) -> Result<Value> {
             if *b == 0 {
                 return Err(miette!("Division by zero"));
             }
-            Ok(Value::Int64(a / b))
+            integer(a.checked_div(*b))
         }
         (Value::Float64(a), Value::Float64(b)) => {
             if *b == 0.0 {
