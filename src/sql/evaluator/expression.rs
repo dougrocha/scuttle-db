@@ -135,14 +135,6 @@ impl Evaluator<Value> for ExpressionEvaluator {
 }
 
 impl ExpressionEvaluator {
-    /// Helper to determine if a Value is "True" in SQL logic
-    fn is_truthy(val: &Value) -> bool {
-        match val {
-            Value::Bool(b) => *b,
-            _ => false, // Null, 0, strings are all "False" in strict boolean logic
-        }
-    }
-
     fn evaluate_and(
         &self,
         left: &AnalyzedExpression,
@@ -150,12 +142,15 @@ impl ExpressionEvaluator {
         row: &Row,
     ) -> Result<Value> {
         let left_val = self.evaluate(left, row)?;
-        if !Self::is_truthy(&left_val) {
-            return Ok(Value::Bool(false));
+        if left_val == Value::Bool(false) {
+            return Ok(left_val);
         }
 
-        let right_val = self.evaluate(right, row)?;
-        Ok(Value::Bool(Self::is_truthy(&right_val)))
+        Ok(match (left_val, self.evaluate(right, row)?) {
+            (_, Value::Bool(false)) => Value::Bool(false),
+            (Value::Bool(true), Value::Bool(true)) => Value::Bool(true),
+            _ => Value::Null,
+        })
     }
 
     fn evaluate_or(
@@ -165,11 +160,14 @@ impl ExpressionEvaluator {
         row: &Row,
     ) -> Result<Value> {
         let left_val = self.evaluate(left, row)?;
-        if Self::is_truthy(&left_val) {
-            return Ok(Value::Bool(true));
+        if left_val == Value::Bool(true) {
+            return Ok(left_val);
         }
 
-        let right_val = self.evaluate(right, row)?;
-        Ok(Value::Bool(Self::is_truthy(&right_val)))
+        Ok(match (left_val, self.evaluate(right, row)?) {
+            (_, Value::Bool(true)) => Value::Bool(true),
+            (Value::Bool(false), Value::Bool(false)) => Value::Bool(false),
+            _ => Value::Null,
+        })
     }
 }

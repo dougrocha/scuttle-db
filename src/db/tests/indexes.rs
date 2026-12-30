@@ -354,14 +354,17 @@ fn test_or_of_equalities_on_one_column_becomes_in() {
         "{plan}"
     );
 
-    // Inside IS, an OR of equalities stays: for a NULL id it is false, and IN would
-    // be NULL
-    let sql = |table| {
-        format!("SELECT id FROM {table} WHERE (tag = 't1' OR tag = 't2') IS FALSE ORDER BY id")
-    };
-    assert_eq!(db.query(&sql("item")), db.query(&sql("plain")));
-    assert!(db.query(&sql("item")).contains(&vec![Value::Int64(5000)]));
-    assert!(!db.db.explain(&sql("item")).unwrap().contains(" IN "));
+    // Inside IS, an OR of equalities stays, and is NULL for a NULL tag
+    for (test, has_null_row) in [("IS FALSE", false), ("IS NULL", true)] {
+        let sql = |table| {
+            format!("SELECT id FROM {table} WHERE (tag = 't1' OR tag = 't2') {test} ORDER BY id")
+        };
+        let found = db.query(&sql("item"));
+        assert_eq!(found, db.query(&sql("plain")), "{test}");
+        let null_row = vec![Value::Int64(5000)];
+        assert_eq!(found.contains(&null_row), has_null_row, "{test}");
+        assert!(!db.db.explain(&sql("item")).unwrap().contains(" IN "));
+    }
 }
 
 #[test]
