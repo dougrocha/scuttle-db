@@ -235,7 +235,7 @@ Rejected from A for now: the `Dot` token and the `Identifier` → `Column` renam
 - We accept **no nullability tracking**: right columns of a LEFT JOIN are not marked nullable anywhere, because the only reader (`AnalyzedExpression::is_nullable`) is dead code and `ScopeColumn` deliberately omits `ColumnDef` (its NOT NULL would be wrong for the right side). If needed later, add `nullable: bool` to `ScopeColumn`, set in `push_relation`.
 - We accept **Scan lines in EXPLAIN do not show aliases** (`Scan: users` twice in a self-join); the qualified names on the Join and above identify them.
 - We accept **`ON` must be Bool** is checked (WHERE is not checked today) because a non-boolean ON would silently match nothing.
-- We accept that **`AND`/`OR` are not fully 3-valued** (pre-existing); ON with NULL-padded columns from an earlier LEFT JOIN works for comparisons but can differ from standard SQL for OR/NOT.
+- `AND` and `OR` were not fully 3-valued when this was built. They are now, in ON as everywhere else.
 - `OUTER` becomes a reserved word (needed for `LEFT OUTER JOIN`).
 
 ## Alternatives considered

@@ -3,6 +3,7 @@
 mod ddl;
 mod indexes;
 mod joins;
+mod logic;
 mod lww_schema;
 mod replication;
 mod select;

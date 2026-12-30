@@ -48,9 +48,8 @@ pub(crate) fn optimize(
 /// Rewrites each Filter's `a = 1 OR a = 2 OR b = 3` into `a IN (1, 2) OR b = 3`, so the
 /// index on `a` reads two keys instead of the Filter checking every row.
 ///
-/// It only looks through the ANDs and ORs at the top of the condition. There, only
-/// whether a row passes matters. Deeper down, as in `(a = 1 OR a = 2) IS NULL`, the
-/// rewrite would change the answer for a NULL `a`: our OR gives false where IN gives NULL.
+/// It only looks through the ANDs and ORs at the top of the condition, because an index
+/// can't answer anything deeper down, as in `(a = 1 OR a = 2) IS NULL`.
 pub(crate) fn use_in_lists(plan: &mut LogicalPlan) {
     if let LogicalPlan::Filter { condition, .. } = plan {
         let placeholder = AnalyzedExpression::Literal(Value::Bool(true));
